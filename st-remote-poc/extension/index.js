@@ -22,6 +22,9 @@ const CODES = {
     RECEIPT_TIMEOUT: '电脑回执超时', LOCAL_CONTEXT_CHANGED: '电脑聊天或编辑状态已改变',
     VERIFY_LOCALLY: '原生发送后的结果无法确认',
     WORKER_OFFLINE: '电脑未接入当前聊天', WORKER_BUSY: '已有任务进行中',
+    WORKER_NOT_READY: '电脑在线但尚不能接单：检查草稿、编辑状态与模型连接',
+    QUEUE_RESET: '服务端队列已重启，旧请求没有重投；请先确认电脑是否已经执行',
+    VERSION_MISMATCH: '请同时升级服务端插件和前端扩展',
     ANOTHER_WORKER: '已有另一个电脑接单页', LOGIN_REQUIRED: '酒馆会话已失效',
     SNAPSHOT_UNAVAILABLE: '未取得有效聊天快照；保留上次画面',
     SNAPSHOT_MISMATCH: '电脑内存和已保存的聊天不同，请在电脑核对后重开聊天',
@@ -81,7 +84,7 @@ const request = (route, target, extra = {}) => post('/api/plugins/st-remote-poc/
 const readChat = async target => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: '跨设备遥控', version: '0.1.0',
+    id: 'st-remote-poc', title: '跨设备遥控', version: '0.1.1',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
 });
@@ -136,7 +139,7 @@ function renderLog() {
         .map(r => `${r.time.slice(11,23)}  ${r.job || '--------'}  ${CODES[r.code] || r.code}${r.reason ? ' · '+(CODES[r.reason] || r.reason) : ''}${r.http ? ' · HTTP '+r.http : ''}`).join('\n') || '暂无诊断事件';
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.0', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.1', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-poc-log.json';
@@ -149,10 +152,10 @@ function update() {
     stream.hidden = mode !== 'phone' || !same;
     const last = observation?.jobs?.at(-1);
     const basis = !same ? '等待打开原测试聊天' : mode === 'worker' ?
-        (busy ? '电脑正在执行' : '电脑正在监听') : observation?.online ? '电脑在线' : '等待电脑接单';
+        (busy ? '电脑正在执行' : (deskReady(pinned) ? '电脑可接单' : '电脑在线，当前不能接单')) : observation?.ready ? '电脑可接单' : observation?.online ? '电脑在线，当前不能接单' : '等待电脑接单';
     connected.textContent = mode === 'off' ? '未启用。请先打开已保存的单人测试聊天。' :
         basis + (last ? ' · ' + (CODES[last.state] ?? last.state) : '') + (latestError ? ' · ' + (CODES[latestError] ?? latestError) : '');
-    submit.disabled = sending || !same || !snapshotKey || (retry === null && (!observation?.online || ['queued','claimed','replied'].includes(last?.state)));
+    submit.disabled = sending || !same || !snapshotKey || (retry === null && (!observation?.ready || ['queued','claimed','replied'].includes(last?.state)));
     submit.textContent = retry ? '查询／重试原请求' : '发送到电脑';
     input.readOnly = !!retry;
     renderLog();
@@ -175,17 +178,18 @@ async function submitMessage() {
     if (!retry) {
         const text = input.value.trim();
         if (!text || /^[\t ]*\//m.test(text)) { log('INVALID_MESSAGE'); return; }
-        retry = { text, requestId: id() };
+        if (!observation?.epoch) return;
+        retry = { text, requestId: id(), epoch:observation.epoch };
     }
     const payload = retry;
     sending = true; update();
     try {
         const job = await request('enqueue', pinned, payload);
-        observation = { online:true, jobs:[...(observation?.jobs ?? []).filter(j => j.id !== job.id), job] };
+        observation = { ...observation, online:true, ready:false, jobs:[...(observation?.jobs ?? []).filter(j => j.id !== job.id), job] };
         retry = null; input.value = ''; latestError = '';
     } catch (e) {
         latestError = errorCode(e);
-        if (['WORKER_OFFLINE','WORKER_BUSY','INVALID_MESSAGE','TEST_QUEUE_LIMIT','REQUEST_CONFLICT'].includes(latestError)) retry = null;
+        if (['WORKER_OFFLINE','WORKER_BUSY','WORKER_NOT_READY','QUEUE_RESET','INVALID_MESSAGE','TEST_QUEUE_LIMIT','REQUEST_CONFLICT'].includes(latestError)) retry = null;
         else log('REQUEST_RETRY', payload.requestId.slice(0,8));
         log(latestError, payload.requestId.slice(0,8), { http:e.http });
     } finally { sending = false; update(); }
@@ -204,8 +208,24 @@ function equalRows(a,b) {
 async function runJob(target, job) {
     const short = job.id.slice(0,8);
     let state = 'blocked';
-    const finish = state => request('finish', target, { tab, id:job.id, claim:job.claim, state });
+    const finish = async state => {
+        for (let i=0;;i++) {
+            try { return await request('finish', target, { tab, id:job.id, claim:job.claim, state }); }
+            catch(e) {
+                if (i>=2 || !['NETWORK_TIMEOUT','API_UNREACHABLE'].includes(errorCode(e))) throw e;
+                await wait(400 * (i+1));
+            }
+        }
+    };
     busy = true;
+    let beat = false;
+    const lease = setInterval(async () => {
+        if (beat || !sameChat(target,current())) return;
+        beat = true;
+        try { await request('worker',target,{tab,take:false}); }
+        catch(e) { once(`lease:${short}:${errorCode(e)}`,errorCode(e),short); }
+        finally { beat = false; }
+    },4000);
     try {
         const baseline = await readChat(target);
         if (!deskReady(target)) throw Error('LOCAL_CONTEXT_CHANGED');
@@ -248,7 +268,7 @@ async function runJob(target, job) {
     } catch (e) { log(errorCode(e), short, { http:e.http }); }
     try { await finish(state); }
     catch (e) { log(errorCode(e), short, { http:e.http }); }
-    finally { busy = false; }
+    finally { clearInterval(lease); busy = false; }
 }
 function showRows(rows) {
     const normalized = rows.slice(-30).map(m => ({ name:m.name || (m.is_user ? '你' : '角色'), user:!!m.is_user,
@@ -302,9 +322,14 @@ async function tick() {
         } else {
             const [data, snapshot] = await Promise.all([request('observe', target), readChat(target)]);
             if (g !== revision || !sameChat(target,current())) return;
+            if (!data.epoch) throw Error('VERSION_MISMATCH');
+            if (((retry && retry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
+                retry = null; log('QUEUE_RESET');
+                observation = data; showRows(snapshot); latestError = 'QUEUE_RESET'; return;
+            }
             observation = data; showRows(snapshot);
         }
-        if (g === revision) latestError = '';
+        if (g === revision && latestError !== 'QUEUE_RESET') latestError = '';
     } catch (e) {
         const code = errorCode(e);
         if (g === revision && latestError !== code) { latestError = code; log(code,'',{ http:e.http }); }

@@ -10,12 +10,15 @@ function fixture() {
     const target={avatar:'角色.png',chat:'poc'};
     const tab='a'.repeat(32);
     const requestId='c'.repeat(32);
+    let epoch;
     const call=(path,body={},handle='test')=>{
         let status=200,data;
         const res={set(){},status(n){status=n;return this;},json(x){data=x;return this;}};
-        routes.get('/'+path)({user:handle ? {profile:{handle}}:null,body:{target,...body}},res);
+        routes.get('/'+path)({user:handle ? {profile:{handle}}:null,body:{epoch,target,...body}},res);
+        if (path==='observe' && handle==='test' && data?.epoch) epoch=data.epoch;
         return {status,data};
     };
+    call('observe');
     return {call,target,tab,requestId,advance:n=>t+=n};
 }
 test('single receiver, duplicate submission, private by account and chat, no plaintext in observe',()=>{
@@ -43,14 +46,14 @@ test('single receiver, duplicate submission, private by account and chat, no pla
 });
 test('expired queued request does not replay when worker returns',()=>{
     const {call,tab,requestId,advance}=fixture();
-    call('worker',{tab}); call('enqueue',{requestId,text:'hello'});
+    call('worker',{tab,take:true}); call('enqueue',{requestId,text:'hello'});
     advance(120001);
     assert.equal(call('worker',{tab,take:true}).data.job,null);
     assert.equal(call('observe').data.jobs[0].state,'blocked');
 });
 test('lost receipt is marked unknown, never re-delivered',()=>{
     const {call,tab,requestId,advance}=fixture();
-    call('worker',{tab}); call('enqueue',{requestId,text:'hello'}); call('worker',{tab,take:true});
+    call('worker',{tab,take:true}); call('enqueue',{requestId,text:'hello'}); call('worker',{tab,take:true});
     advance(600001);
     assert.equal(call('worker',{tab,take:true}).data.job,null);
     assert.equal(call('observe').data.jobs[0].state,'unknown');
@@ -69,4 +72,17 @@ test('snapshot validation, prefix check, source origin, swipe and tag matching',
     assert.equal(hasNewReply(before,[{mes:'changed'},{is_user:true,mes:'test'},reply]),false);
     assert.deepEqual(imagePaths(reply,'https://st.test'),['/user/images/cat.png']);
     assert.deepEqual(imagePaths({...reply,swipe_id:1},'https://st.test'),[]);
+});
+
+test('new queue epoch rejects retry; heartbeat may report online without accepting work',()=>{
+    const {call,tab,requestId}=fixture();
+    call('worker',{tab,take:false});
+    assert.equal(call('observe').data.online,true);
+    assert.equal(call('observe').data.ready,false);
+    assert.equal(call('enqueue',{requestId,text:'test'}).data.error,'WORKER_NOT_READY');
+    call('worker',{tab,take:true});
+    assert.equal(call('observe').data.ready,true);
+    assert.equal(call('enqueue',{epoch:'previous',requestId,text:'test'}).data.error,'QUEUE_RESET');
+    assert.equal(call('observe').data.jobs.length,0);
+    assert.equal(call('enqueue',{requestId,text:'test'}).data.state,'queued');
 });

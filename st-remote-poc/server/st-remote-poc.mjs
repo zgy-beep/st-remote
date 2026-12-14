@@ -20,6 +20,7 @@ const safe = ({ id, state, created, updated, reason, steps }) => ({ id, state, c
 
 export function makeRouter(router, now = Date.now) {
     const users = new Map();
+    const epoch = randomUUID();
     const route = (fn) => (req, res) => {
         res.set('Cache-Control', 'no-store');
         const handle = req.user?.profile?.handle;
@@ -49,9 +50,11 @@ export function makeRouter(router, now = Date.now) {
 
     router.post('/observe', route(({ u, key, t, res }) => {
         const jobs = [...u.jobs.values()].filter(j => j.key === key).slice(-12).map(safe);
-        return res.json({ online: !!(live(u, t) && u.worker.key === key), jobs });
+        const online = !!(live(u,t) && u.worker.key === key);
+        return res.json({ epoch, online, ready: online && u.worker.ready && !active(u), jobs });
     }));
     router.post('/enqueue', route(({ u, body, key, t, res }) => {
+        if (body.epoch !== epoch) return res.status(409).json({ error: 'QUEUE_RESET' });
         const { requestId, text } = body;
         if (!ID.test(requestId ?? '') || typeof text !== 'string' || !text.trim() ||
             text.length > 4000 || /^[\t ]*\//m.test(text.trim()) || text.includes('\0'))
@@ -60,6 +63,7 @@ export function makeRouter(router, now = Date.now) {
         if (prev) return prev.key === key ? res.json(safe(prev)) : res.status(409).json({ error: 'REQUEST_CONFLICT' });
         if (!live(u, t) || u.worker.key !== key) return res.status(409).json({ error: 'WORKER_OFFLINE' });
         if (active(u)) return res.status(409).json({ error: 'WORKER_BUSY' });
+        if (!u.worker.ready) return res.status(409).json({ error: 'WORKER_NOT_READY' });
         if (u.jobs.size >= 80) return res.status(429).json({ error: 'TEST_QUEUE_LIMIT' });
         const job = { id: requestId, key, text, state: 'queued', created: t, updated: t, reason: '', steps: [{ state: 'queued', time: t, reason: '' }] };
         u.jobs.set(job.id, job);
@@ -72,7 +76,7 @@ export function makeRouter(router, now = Date.now) {
             return res.json({ ok: true });
         }
         if (live(u, t) && u.worker.tab !== body.tab) return res.status(409).json({ error: 'ANOTHER_WORKER' });
-        u.worker = { key, tab: body.tab, time: t };
+        u.worker = { key, tab: body.tab, time: t, ready: body.take === true };
         const job = active(u);
         if (!body.take || job?.key !== key || job?.state !== 'queued') return res.json({ job: null });
         const text = job.text;
