@@ -41,7 +41,10 @@ function log(code, job = '', meta = {}) {
     if (localLog.length > 150) localLog.shift();
     renderLog();
 }
-const once = (key, code, job) => { if (!seen.has(key)) { seen.add(key); log(code, job); } };
+const once = (key, code, job, meta) => {
+    if (!seen.has(key)) { seen.add(key); log(code, job, meta); }
+};
+const viewOnce = (key, code) => once(`view:${revision}:${key}`, code, '', { scope:'phone_view' });
 function current() {
     const c = ctx();
     if (c.groupId || c.characterId == null) return null;
@@ -84,7 +87,7 @@ const request = (route, target, extra = {}) => post('/api/plugins/st-remote-poc/
 const readChat = async target => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: '跨设备遥控', version: '0.1.2',
+    id: 'st-remote-poc', title: '跨设备遥控', version: '0.1.3',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
 });
@@ -115,14 +118,14 @@ const list = node('pre', 'nvui-remote-logs');
 const logBar = node('div', 'nvui-remote-actions');
 const filter = node('select', 'nvui-input');
 filter.setAttribute('aria-label', '日志筛选');
-for (const [value, label] of [['all', '全部'], ['job', '仅任务'], ['error', '仅提示与失败']]) {
+for (const [value, label] of [['all', '全部'], ['job', '仅任务'], ['view', '仅手机画面'], ['error', '仅提示与失败']]) {
     const option = node('option', '', label);
     option.value = value;
     filter.append(option);
 }
 filter.addEventListener('change', renderLog);
 logBar.append(filter, btn('导出脱敏 JSON', exportLog), btn('清除本页日志', () => { localLog.length = 0; renderLog(); }));
-panel.addNode('logs', node('p', '', '显示本页事件和当前聊天最近任务；不记录聊天正文、图片地址、账号名或密钥。轮询未观察到的阶段不判定成功。'));
+panel.addNode('logs', node('p', '', '任务回执和手机画面分开记录。手机画面不带任务编号，不能仅凭此判断某轮成功；请核对对应楼层和 swipe。日志不记录正文、图片地址、账号名或密钥。'));
 panel.addNode('logs', logBar);
 panel.addNode('logs', list);
 function diagnostic() {
@@ -134,12 +137,12 @@ function diagnostic() {
 function renderLog() {
     const onlyProblem = new Set(['blocked','unknown','BBI_UNMATCHED','WAIT_CONTEXT','REQUEST_RETRY']);
     list.textContent = diagnostic().filter(r =>
-        filter.value === 'all' || (filter.value === 'job' && r.job) ||
+        filter.value === 'all' || (filter.value === 'job' && r.job) || (filter.value === 'view' && r.scope === 'phone_view') ||
         (filter.value === 'error' && (onlyProblem.has(r.code) || /ERROR|TIMEOUT|UNAVAILABLE|OFFLINE|MISMATCH|UNREACHABLE|BLOCKED|INVALID/.test(r.code))))
-        .map(r => `${r.time.slice(11,23)}  ${r.job || '--------'}  ${CODES[r.code] || r.code}${r.reason ? ' · '+(CODES[r.reason] || r.reason) : ''}${r.http ? ' · HTTP '+r.http : ''}`).join('\n') || '暂无诊断事件';
+        .map(r => `${r.time.slice(11,23)}  ${r.job || (r.scope === 'phone_view' ? '画面未关联' : '--------')}  ${CODES[r.code] || r.code}${r.reason ? ' · '+(CODES[r.reason] || r.reason) : ''}${r.http ? ' · HTTP '+r.http : ''}`).join('\n') || '暂无诊断事件';
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.2', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.3', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-poc-log.json';
@@ -270,7 +273,7 @@ async function runJob(target, job) {
     catch (e) { log(errorCode(e), short, { http:e.http }); }
     finally { clearInterval(lease); busy = false; }
 }
-function createPicture(path, short, newlySeen) {
+function createPicture(path, rowKey, newlySeen) {
     const wrapper = node('div','nvui-remote-picture');
     const img = node('img','nvui-remote-image');
     img.alt = '柏宝绘生成图片';
@@ -289,19 +292,19 @@ function createPicture(path, short, newlySeen) {
     img.addEventListener('load',() => {
         hint.textContent = '';
         retryButton.hidden = true;
-        if (newlySeen) once(`img:${short}:${path}`,'IMAGE_VISIBLE',short);
+        if (newlySeen) viewOnce(`img:${rowKey}:${path}`,'IMAGE_VISIBLE');
     });
     img.addEventListener('error',() => {
         if (attempt < 2) {
             const next = ++attempt;
             hint.textContent = '图片暂未就绪，稍后重试…';
-            if (newlySeen) once(`retry:${short}:${path}:${next}`,'IMAGE_RETRY',short);
+            if (newlySeen) viewOnce(`retry:${rowKey}:${path}:${next}`,'IMAGE_RETRY');
             setTimeout(() => { if (wrapper.isConnected && attempt === next) load(true); },1500 * next);
             return;
         }
         hint.textContent = '图片暂时无法加载，回复仍可查看。';
         retryButton.hidden = false;
-        log('IMAGE_ERROR',short);
+        log('IMAGE_ERROR','',{ scope:'phone_view' });
     });
     wrapper.append(img,hint,retryButton);
     load();
@@ -322,7 +325,6 @@ function showRows(rows) {
     if (version === snapshotKey) return;
     const initial = !snapshotKey;
     const bottom = initial || stream.scrollHeight - stream.clientHeight - stream.scrollTop < 80;
-    const short = observation?.jobs?.at(-1)?.id?.slice(0,8) ?? '';
     const next = new Map();
     for (const m of normalized) {
         const prev = visibleRows.get(m.key);
@@ -330,16 +332,16 @@ function showRows(rows) {
         if (!prev) view.section.append(view.title,view.text);
         if (view.title.textContent !== m.name) view.title.textContent = m.name;
         if (view.text.textContent !== m.text) {
-            if (!initial && short && !m.user && m.text) once(`t:${short}:${m.key}`,'TEXT_VISIBLE',short);
+            if (!initial && !m.user && m.text) viewOnce(`t:${m.key}`,'TEXT_VISIBLE');
             view.text.textContent = m.text;
         }
-        if (!initial && short && m.imageMeta && !m.paths.length) once(`x:${short}:${m.key}`,'BBI_UNMATCHED',short);
+        if (!initial && m.imageMeta && !m.paths.length) viewOnce(`x:${m.key}`,'BBI_UNMATCHED');
         const nextPaths = new Set(m.paths);
         for (const [path,el] of view.pictures) if (!nextPaths.has(path)) { el.remove(); view.pictures.delete(path); }
         let cursor = view.text.nextElementSibling;
         for (const path of m.paths) {
             let pic = view.pictures.get(path);
-            if (!pic) { pic = createPicture(path,short,!initial && !!short); view.pictures.set(path,pic); }
+            if (!pic) { pic = createPicture(path,m.key,!initial); view.pictures.set(path,pic); }
             if (pic !== cursor) view.section.insertBefore(pic,cursor);
             cursor = pic.nextElementSibling;
         }
