@@ -1,12 +1,12 @@
 # sillytavern-cross-device-sync
 
-> 文档阶段：只做需求与架构讨论，不写实现代码。
+> PoC 手测阶段：实现仅放在 `st-remote-poc/`，不代表正式功能已验收。
 
 ## 当前阶段
 
-- 状态：讨论稿（2026-12-14）
+- 状态：0.1.0 隔离手测版（2026-12-14）
 - 入口：`README.md` → `docs/requirements.md`、`docs/architecture.md`、`docs/open-questions.md`
-- 下一步：收集架构讨论意见，确认后再排实现
+- 下一步：按 `docs/mobile-remote-poc.md` 收集真实双端结果，再决定正式实现范围
 
 ## 约束
 

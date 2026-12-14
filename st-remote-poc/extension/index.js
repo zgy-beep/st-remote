@@ -1,0 +1,315 @@
+import { isGenerating, sendTextareaMessage } from '/script.js';
+import { hasPendingFileAttachment } from '/scripts/chats.js';
+import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
+import './ui-kit/nvui-api.js';
+
+const Kit = globalThis.NVUI;
+const ctx = () => globalThis.SillyTavern.getContext();
+const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+const tab = id();
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const localLog = [];
+const seen = new Set();
+let mode = 'off', pinned = null, busy = false, sending = false, retry = null;
+let observation = null, snapshotKey = '', latestError = '', revision = 0, tickRunning = false;
+let lastRows = [];
+
+const CODES = {
+    queued: '手机请求已入队', claimed: '电脑已认领', replied: '回复已保存',
+    done: '电脑已保存回复和图', image_timeout: '已保存回复，但未观察到图片', IMAGE_SAVED: '柏宝绘图已写回', IMAGE_NOT_OBSERVED: '等待配图超时',
+    blocked: '任务未执行', unknown: '结果未知，请在电脑检查后再决定是否重发',
+    REPLY_SAVED: '服务端快照已查到新回复', QUEUE_EXPIRED: '排队已过期',
+    RECEIPT_TIMEOUT: '电脑回执超时', LOCAL_CONTEXT_CHANGED: '电脑聊天或编辑状态已改变',
+    VERIFY_LOCALLY: '原生发送后的结果无法确认',
+    WORKER_OFFLINE: '电脑未接入当前聊天', WORKER_BUSY: '已有任务进行中',
+    ANOTHER_WORKER: '已有另一个电脑接单页', LOGIN_REQUIRED: '酒馆会话已失效',
+    SNAPSHOT_UNAVAILABLE: '未取得有效聊天快照；保留上次画面',
+    SNAPSHOT_MISMATCH: '电脑内存和已保存的聊天不同，请在电脑核对后重开聊天',
+    API_UNREACHABLE: '无法联系服务端插件', ROUTE_OFF: '服务端插件未加载或会话失效',
+    IMAGE_ERROR: '图卡资源加载失败', TEXT_VISIBLE: '手机已渲染新回复',
+    IMAGE_VISIBLE: '手机已加载新图', BBI_UNMATCHED: '检测到柏宝绘元数据，但当前 swipe 没有匹配的图片',
+    WORKER_ARMED: '电脑接单模式已开启', REMOTE_OPEN: '手机遥控模式已开启',
+    DISARMED: '已停止', WAIT_CONTEXT: '等待打开原测试聊天',
+    SEND_START: '电脑调用原生发送入口', REQUEST_RETRY: '请求回执未知，重试会复用原编号',
+    SNAPSHOT_OK: '聊天快照读取成功', NETWORK_TIMEOUT: '网络请求超时',
+};
+function log(code, job = '', meta = {}) {
+    localLog.push({ time: new Date().toISOString(), code, job, ...meta });
+    if (localLog.length > 150) localLog.shift();
+    renderLog();
+}
+const once = (key, code, job) => { if (!seen.has(key)) { seen.add(key); log(code, job); } };
+function current() {
+    const c = ctx();
+    if (c.groupId || c.characterId == null) return null;
+    const avatar = c.characters?.[c.characterId]?.avatar;
+    const chat = c.getCurrentChatId?.() ?? c.chatId;
+    return typeof avatar === 'string' && !!avatar && typeof chat === 'string' && chat.trim() ? { avatar, chat } : null;
+}
+function node(tag, cls = '', content = '') {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.textContent = content;
+    return el;
+}
+function btn(text, action, primary = false) {
+    const b = node('button', 'nvui-btn' + (primary ? ' is-primary' : ''), text);
+    b.type = 'button';
+    b.addEventListener('click', action);
+    return b;
+}
+function errorCode(err) {
+    const code = err?.message ?? '';
+    return /^[A-Z0-9_]{3,45}$/.test(code) ? code : 'API_UNREACHABLE';
+}
+async function post(url, body) {
+    try {
+        const r = await fetch(url, {
+            method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify(body),
+            cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(8000),
+        });
+        const json = await r.json().catch(() => null);
+        if (!r.ok || !json) {
+            const err = Error(json?.error ?? (r.status === 404 ? 'ROUTE_OFF' : r.status === 401 || r.status === 403 ? 'LOGIN_REQUIRED' : 'API_UNREACHABLE'));
+            err.http = r.status;
+            throw err;
+        }
+        return json;
+    } catch (e) { if (e.name === 'TimeoutError') throw Error('NETWORK_TIMEOUT'); throw e; }
+}
+const request = (route, target, extra = {}) => post('/api/plugins/st-remote-poc/' + route, { target, ...extra });
+const readChat = async target => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }));
+
+const panel = Kit.createPanel({
+    id: 'st-remote-poc', title: '跨设备遥控', version: '0.1.0',
+    tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
+           { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
+});
+const launcher = btn('跨设备遥控', () => panel.open());
+launcher.id = 'st-remote-poc-open';
+const dock = document.querySelector('#extensionsMenu') ?? document.querySelector('#extensions_settings2');
+(dock ?? document.body).append(launcher);
+const connected = node('p', 'nvui-remote-state', '未启用。请先打开已保存的单人测试聊天。');
+connected.setAttribute('role', 'status');
+const roleBar = node('div', 'nvui-remote-actions');
+roleBar.append(btn('此页接单（电脑）', () => setRole('worker')),
+    btn('此页遥控（手机）', () => setRole('phone'), true), btn('停止', () => setRole('off')));
+const stream = node('div', 'nvui-remote-stream');
+stream.setAttribute('aria-label', '当前聊天的只读预览');
+const input = node('textarea', 'nvui-input');
+input.placeholder = '发给电脑酒馆（纯文本）';
+input.setAttribute('aria-label', '发给电脑酒馆');
+input.maxLength = 4000;
+input.rows = 3;
+const submit = btn('发送到电脑', () => void submitMessage(), true);
+const composer = node('div', 'nvui-remote-actions nvui-remote-compose');
+composer.append(input, submit);
+panel.addNode('chat', connected);
+panel.addNode('chat', roleBar);
+panel.addNode('chat', stream);
+panel.addNode('chat', composer);
+const list = node('pre', 'nvui-remote-logs');
+const logBar = node('div', 'nvui-remote-actions');
+const filter = node('select', 'nvui-input');
+filter.setAttribute('aria-label', '日志筛选');
+for (const [value, label] of [['all', '全部'], ['job', '仅任务'], ['error', '仅提示与失败']]) {
+    const option = node('option', '', label);
+    option.value = value;
+    filter.append(option);
+}
+filter.addEventListener('change', renderLog);
+logBar.append(filter, btn('导出脱敏 JSON', exportLog), btn('清除本页日志', () => { localLog.length = 0; renderLog(); }));
+panel.addNode('logs', node('p', '', '显示本页事件和当前聊天最近任务；不记录聊天正文、图片地址、账号名或密钥。轮询未观察到的阶段不判定成功。'));
+panel.addNode('logs', logBar);
+panel.addNode('logs', list);
+function diagnostic() {
+    const steps = (observation?.jobs ?? []).flatMap(j => j.steps.map(s => ({
+        time: new Date(s.time).toISOString(), code: s.state, reason: s.reason, job: j.id.slice(0, 8),
+    })));
+    return [...localLog, ...steps].sort((a,b) => a.time.localeCompare(b.time));
+}
+function renderLog() {
+    const onlyProblem = new Set(['blocked','unknown','BBI_UNMATCHED','WAIT_CONTEXT','REQUEST_RETRY']);
+    list.textContent = diagnostic().filter(r =>
+        filter.value === 'all' || (filter.value === 'job' && r.job) ||
+        (filter.value === 'error' && (onlyProblem.has(r.code) || /ERROR|TIMEOUT|UNAVAILABLE|OFFLINE|MISMATCH|UNREACHABLE|BLOCKED|INVALID/.test(r.code))))
+        .map(r => `${r.time.slice(11,23)}  ${r.job || '--------'}  ${CODES[r.code] || r.code}${r.reason ? ' · '+(CODES[r.reason] || r.reason) : ''}${r.http ? ' · HTTP '+r.http : ''}`).join('\n') || '暂无诊断事件';
+}
+function exportLog() {
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.0', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const a = node('a');
+    a.href = url;
+    a.download = 'st-remote-poc-log.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+function update() {
+    const same = sameChat(pinned, current());
+    composer.hidden = mode !== 'phone';
+    stream.hidden = mode !== 'phone' || !same;
+    const last = observation?.jobs?.at(-1);
+    const basis = !same ? '等待打开原测试聊天' : mode === 'worker' ?
+        (busy ? '电脑正在执行' : '电脑正在监听') : observation?.online ? '电脑在线' : '等待电脑接单';
+    connected.textContent = mode === 'off' ? '未启用。请先打开已保存的单人测试聊天。' :
+        basis + (last ? ' · ' + (CODES[last.state] ?? last.state) : '') + (latestError ? ' · ' + (CODES[latestError] ?? latestError) : '');
+    submit.disabled = sending || !same || !snapshotKey || (retry === null && (!observation?.online || ['queued','claimed','replied'].includes(last?.state)));
+    submit.textContent = retry ? '查询／重试原请求' : '发送到电脑';
+    input.readOnly = !!retry;
+    renderLog();
+}
+function setRole(next) {
+    if (busy || sending || retry) return;
+    const target = current();
+    if (next !== 'off' && !target) { log('WAIT_CONTEXT'); connected.textContent = '请先打开一个已保存的单人测试聊天。'; return; }
+    if (mode === 'worker' && pinned) void request('worker', pinned, { tab, off:true }).catch(() => {});
+    revision++;
+    pinned = next === 'off' ? null : target;
+    mode = next;
+    observation = null; snapshotKey = ''; latestError = ''; lastRows = [];
+    stream.replaceChildren();
+    log(next === 'worker' ? 'WORKER_ARMED' : next === 'phone' ? 'REMOTE_OPEN' : 'DISARMED');
+    update();
+}
+async function submitMessage() {
+    if (submit.disabled || mode !== 'phone') return;
+    if (!retry) {
+        const text = input.value.trim();
+        if (!text || /^[\t ]*\//m.test(text)) { log('INVALID_MESSAGE'); return; }
+        retry = { text, requestId: id() };
+    }
+    const payload = retry;
+    sending = true; update();
+    try {
+        const job = await request('enqueue', pinned, payload);
+        observation = { online:true, jobs:[...(observation?.jobs ?? []).filter(j => j.id !== job.id), job] };
+        retry = null; input.value = ''; latestError = '';
+    } catch (e) {
+        latestError = errorCode(e);
+        if (['WORKER_OFFLINE','WORKER_BUSY','INVALID_MESSAGE','TEST_QUEUE_LIMIT','REQUEST_CONFLICT'].includes(latestError)) retry = null;
+        else log('REQUEST_RETRY', payload.requestId.slice(0,8));
+        log(latestError, payload.requestId.slice(0,8), { http:e.http });
+    } finally { sending = false; update(); }
+}
+function deskReady(target) {
+    return mode === 'worker' && sameChat(target, current()) && !isGenerating() && !hasPendingFileAttachment() &&
+        ctx().onlineStatus !== 'no_connection' &&
+        !document.querySelector('.mes.editing, #curEditTextarea') &&
+        document.querySelector('#send_textarea')?.value === '';
+}
+function equalRows(a,b) {
+    return a.length === b.length && a.every((x,i) => b[i]?.mes === x.mes &&
+        b[i]?.is_user === x.is_user && (b[i]?.swipe_id ?? 0) === (x.swipe_id ?? 0) &&
+        JSON.stringify(b[i]?.extra?.bbiImage ?? null) === JSON.stringify(x.extra?.bbiImage ?? null));
+}
+async function runJob(target, job) {
+    const short = job.id.slice(0,8);
+    let state = 'blocked';
+    const finish = state => request('finish', target, { tab, id:job.id, claim:job.claim, state });
+    busy = true;
+    try {
+        const baseline = await readChat(target);
+        if (!deskReady(target)) throw Error('LOCAL_CONTEXT_CHANGED');
+        if (!equalRows(baseline, ctx().chat)) throw Error('SNAPSHOT_MISMATCH');
+        // 原生入口直接读取输入框；仅接受纯文本，避免把手机输入解析成斜杠命令。
+        if (typeof job.text !== 'string' || /^[\t ]*\//m.test(job.text.trim())) throw Error('INVALID_MESSAGE');
+        const field = document.querySelector('#send_textarea');
+        field.value = job.text;
+        state = 'unknown';
+        log('SEND_START', short);
+        try { await sendTextareaMessage(); }
+        finally { if (field.value === job.text) field.value = ''; }
+        let replyIndex = -1, replyKey = null;
+        for (let i=0; i<4 && sameChat(target,current()); i++) {
+            const latest = await readChat(target);
+            if (hasNewReply(baseline, latest)) {
+                replyIndex = latest.findIndex((m,i) => i > baseline.length && !m.is_user && !m.is_system && cleanText(m.mes));
+                const row = latest[replyIndex];
+                replyKey = [cleanText(row.mes), row.swipe_id ?? 0, row.send_date];
+                await finish('replied');
+                state = 'image_timeout';
+                log('REPLY_SAVED',short);
+                break;
+            }
+            await wait(800);
+        }
+        if (replyKey) {
+            const deadline = Date.now() + 120000;
+            while (Date.now() < deadline && sameChat(target,current())) {
+                const row = (await readChat(target))[replyIndex];
+                if (!row || JSON.stringify([cleanText(row.mes), row.swipe_id ?? 0, row.send_date]) !== JSON.stringify(replyKey)) {
+                    state = 'unknown'; break;
+                }
+                if (imagePaths(row,location.origin).length) {
+                    state = 'done'; log('IMAGE_SAVED',short); break;
+                }
+                await wait(2200);
+            }
+        }
+    } catch (e) { log(errorCode(e), short, { http:e.http }); }
+    try { await finish(state); }
+    catch (e) { log(errorCode(e), short, { http:e.http }); }
+    finally { busy = false; }
+}
+function showRows(rows) {
+    const normalized = rows.slice(-30).map(m => ({ name:m.name || (m.is_user ? '你' : '角色'), user:!!m.is_user,
+        text:cleanText(m.mes), paths:imagePaths(m, location.origin), imageMeta:!!m.extra?.bbiImage }));
+    const version = JSON.stringify(normalized);
+    if (version === snapshotKey) return;
+    const initial = !snapshotKey;
+    const bottom = initial || stream.scrollHeight - stream.clientHeight - stream.scrollTop < 80;
+    const last = observation?.jobs?.at(-1);
+    const short = last?.id?.slice(0,8) ?? '';
+    const children = normalized.map((m,i) => {
+        const section = node('article', 'nvui-remote-message');
+        section.append(node('strong','',m.name), node('p','',m.text));
+        const old = lastRows[i];
+        if (!initial && short && !m.user && m.text && old?.text !== m.text) once(`t:${short}:${i}`,'TEXT_VISIBLE',short);
+        if (!initial && short && m.imageMeta && !m.paths.length) once(`x:${short}:${i}`,'BBI_UNMATCHED',short);
+        for (const path of m.paths) {
+            const img = node('img', 'nvui-remote-image');
+            img.alt = '柏宝绘生成图片';
+            const newlySeen = !initial && short && !old?.paths?.includes(path);
+            if (newlySeen) {
+                img.addEventListener('load', () => once(`img:${short}:${path}`,'IMAGE_VISIBLE',short));
+                img.addEventListener('error', () => once(`err:${short}:${path}`,'IMAGE_ERROR',short));
+            }
+            img.src = path;
+            section.append(img);
+        }
+        return section;
+    });
+    stream.replaceChildren(...children);
+    if (bottom) stream.scrollTop = stream.scrollHeight;
+    if (initial) log('SNAPSHOT_OK');
+    lastRows = normalized;
+    snapshotKey = version;
+}
+async function tick() {
+    if (tickRunning || mode === 'off') return;
+    if (!sameChat(pinned, current())) {
+        once(`switch:${revision}`,'WAIT_CONTEXT');
+        update();
+        return;
+    }
+    if (mode === 'phone' && !panel.dialog.open) return;
+    tickRunning = true;
+    const g = revision, target = pinned;
+    try {
+        if (mode === 'worker') {
+            const { job } = await request('worker', target, { tab, take:deskReady(target) });
+            if (job) await runJob(target, job);
+            if (g === revision) observation = await request('observe', target);
+        } else {
+            const [data, snapshot] = await Promise.all([request('observe', target), readChat(target)]);
+            if (g !== revision || !sameChat(target,current())) return;
+            observation = data; showRows(snapshot);
+        }
+        if (g === revision) latestError = '';
+    } catch (e) {
+        const code = errorCode(e);
+        if (g === revision && latestError !== code) { latestError = code; log(code,'',{ http:e.http }); }
+    } finally { tickRunning = false; update(); }
+}
+update();
+setInterval(() => void tick(), 2200);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void tick(); });

@@ -1,0 +1,97 @@
+import { randomUUID } from 'node:crypto';
+
+export const info = {
+    id: 'st-remote-poc', name: '酒馆跨设备遥控验证',
+    description: '临时测试队列，不写聊天文件、不代发模型请求。',
+};
+
+const ID = /^[a-f0-9]{32}$/;
+const KEEP_MS = 30 * 60_000;
+const HEARTBEAT_MS = 12_000;
+const QUEUE_MS = 120_000;
+const CLAIM_MS = 10 * 60_000;
+
+function targetKey(target) {
+    const good = (s) => typeof s === 'string' && s.trim() && s.length <= 250 && !/[\x00-\x1f\x7f]/.test(s);
+    if (!target || !good(target.avatar) || !good(target.chat)) return null;
+    return JSON.stringify([target.avatar, target.chat]);
+}
+const safe = ({ id, state, created, updated, reason, steps }) => ({ id, state, created, updated, reason, steps });
+
+export function makeRouter(router, now = Date.now) {
+    const users = new Map();
+    const route = (fn) => (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        const handle = req.user?.profile?.handle;
+        if (!handle) return res.status(401).json({ error: 'LOGIN_REQUIRED' });
+        const t = now();
+        for (const [key, value] of users) if (t - value.last > KEEP_MS) users.delete(key);
+        if (!users.has(handle)) users.set(handle, { jobs: new Map(), worker: null, last: t });
+        const u = users.get(handle);
+        u.last = t;
+        for (const [id, job] of u.jobs) {
+            if (t - job.updated > KEEP_MS) u.jobs.delete(id);
+            else if (job.state === 'queued' && t - job.created >= QUEUE_MS) mark(job, 'blocked', 'QUEUE_EXPIRED', t);
+            else if (['claimed', 'replied'].includes(job.state) && t - job.updated >= CLAIM_MS) mark(job, 'unknown', 'RECEIPT_TIMEOUT', t);
+        }
+        const body = req.body ?? {};
+        const key = targetKey(body.target);
+        if (!key) return res.status(400).json({ error: 'UNSUPPORTED_CHAT' });
+        return fn({ u, body, key, t, res });
+    };
+    function mark(job, state, reason, t) {
+        Object.assign(job, { state, updated: t, reason });
+        if (state !== 'queued') delete job.text;
+        job.steps.push({ state, time: t, reason });
+    }
+    const live = (u, t) => u.worker && t - u.worker.time < HEARTBEAT_MS;
+    const active = (u) => [...u.jobs.values()].find(j => ['queued', 'claimed', 'replied'].includes(j.state));
+
+    router.post('/observe', route(({ u, key, t, res }) => {
+        const jobs = [...u.jobs.values()].filter(j => j.key === key).slice(-12).map(safe);
+        return res.json({ online: !!(live(u, t) && u.worker.key === key), jobs });
+    }));
+    router.post('/enqueue', route(({ u, body, key, t, res }) => {
+        const { requestId, text } = body;
+        if (!ID.test(requestId ?? '') || typeof text !== 'string' || !text.trim() ||
+            text.length > 4000 || /^[\t ]*\//m.test(text.trim()) || text.includes('\0'))
+            return res.status(400).json({ error: 'INVALID_MESSAGE' });
+        const prev = u.jobs.get(requestId);
+        if (prev) return prev.key === key ? res.json(safe(prev)) : res.status(409).json({ error: 'REQUEST_CONFLICT' });
+        if (!live(u, t) || u.worker.key !== key) return res.status(409).json({ error: 'WORKER_OFFLINE' });
+        if (active(u)) return res.status(409).json({ error: 'WORKER_BUSY' });
+        if (u.jobs.size >= 80) return res.status(429).json({ error: 'TEST_QUEUE_LIMIT' });
+        const job = { id: requestId, key, text, state: 'queued', created: t, updated: t, reason: '', steps: [{ state: 'queued', time: t, reason: '' }] };
+        u.jobs.set(job.id, job);
+        return res.json(safe(job));
+    }));
+    router.post('/worker', route(({ u, body, key, t, res }) => {
+        if (!ID.test(body.tab ?? '')) return res.status(400).json({ error: 'INVALID_WORKER' });
+        if (body.off === true) {
+            if (u.worker?.tab === body.tab) u.worker = null;
+            return res.json({ ok: true });
+        }
+        if (live(u, t) && u.worker.tab !== body.tab) return res.status(409).json({ error: 'ANOTHER_WORKER' });
+        u.worker = { key, tab: body.tab, time: t };
+        const job = active(u);
+        if (!body.take || job?.key !== key || job?.state !== 'queued') return res.json({ job: null });
+        const text = job.text;
+        job.worker = body.tab;
+        job.claim = randomUUID();
+        mark(job, 'claimed', '', t);
+        return res.json({ job: { id: job.id, claim: job.claim, text } });
+    }));
+    router.post('/finish', route(({ u, body, key, t, res }) => {
+        const job = u.jobs.get(body.id);
+        if (!job || job.key !== key || job.worker !== body.tab || job.claim !== body.claim)
+            return res.status(409).json({ error: 'CLAIM_UNAVAILABLE' });
+        const transitions = { claimed: ['replied','blocked','unknown'], replied: ['done','image_timeout','unknown'] };
+        if (job.state === body.state) return res.json(safe(job));
+        const reasons = { replied: 'REPLY_SAVED', blocked: 'LOCAL_CONTEXT_CHANGED', unknown: 'VERIFY_LOCALLY', done: 'IMAGE_SAVED', image_timeout: 'IMAGE_NOT_OBSERVED' };
+        if (!transitions[job.state]?.includes(body.state)) return res.status(409).json({ error: 'INVALID_RESULT' });
+        mark(job, body.state, reasons[body.state], t);
+        return res.json(safe(job));
+    }));
+    return router;
+}
+export function init(router) { makeRouter(router); }

@@ -1,0 +1,12 @@
+@import url('./ui-kit/tokens.css');
+@import url('./ui-kit/components.css');
+.nvui-remote-state, .nvui-remote-actions, .nvui-remote-stream, .nvui-remote-logs {
+    margin-block-end: var(--nvui-space-3);
+}
+.nvui-remote-actions {display:flex;flex-wrap:wrap;align-items:center;gap:var(--nvui-space-2);}
+.nvui-remote-actions[hidden],.nvui-remote-stream[hidden] {display:none;}
+.nvui-remote-compose .nvui-input {flex:1 0 100%;resize:vertical;}
+.nvui-remote-stream,.nvui-remote-logs {max-block-size:43dvh;overflow:auto;overscroll-behavior:contain;}
+.nvui-remote-message {padding:var(--nvui-space-2) 0;overflow-wrap:anywhere;}
+.nvui-remote-message p,.nvui-remote-logs {white-space:pre-wrap;overflow-wrap:anywhere;}
+.nvui-remote-image {max-inline-size:100%;max-block-size:55dvh;object-fit:contain;display:block;border-radius:var(--nvui-radius);}

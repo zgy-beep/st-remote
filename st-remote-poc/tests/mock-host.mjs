@@ -1,0 +1,59 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import {makeRouter} from '../server/st-remote-poc.mjs';
+const routes = new Map();
+makeRouter({post:(p,cb)=>routes.set('/api/plugins/st-remote-poc'+p,cb)});
+const initial = {mes:'测试开场',name:'测试角色',is_user:false,send_date:'start'};
+const chat=[initial];
+const html=`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/ext/style.css"></head>
+<body><div id="extensions_settings2"></div><textarea id="send_textarea"></textarea><script type="module">
+import {getChat} from '/script.js';
+let rows = await getChat(); let tab = new URLSearchParams(location.search).get('mode');
+window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png'}],characterId:0,chatId:'测试',chat:rows,onlineStatus:'okay',getRequestHeaders:()=>({'Content-Type':'application/json'})})};
+await import('/ext/index.js');
+</script></body></html>`;
+const code=`
+export const getChat=async()=> (await (await fetch('/api/chats/get',{method:'POST'})).json()).slice(1);
+let busy=false;
+export const isGenerating=()=>busy;
+export async function sendTextareaMessage() {
+ const field=document.querySelector('#send_textarea');
+ const value=field.value; field.value=''; busy=true;
+ try {
+  const result=await fetch('/test/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({value,mode:new URLSearchParams(location.search).get('mode')})});
+  if(!result.ok) throw Error('MOCK_FAILED');
+  const ctx=window.SillyTavern.getContext(); ctx.chat.splice(0,ctx.chat.length,...await getChat());
+ } finally {busy=false;}
+}
+`;
+const tag='<bbi_image>sample</bbi_image>';
+let sends=0;
+http.createServer(async (req,res)=>{
+ const url=new URL(req.url,'http://localhost');
+ const json=(x)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(x));};
+ if(routes.has(url.pathname) || url.pathname==='/test/send'){
+  let raw=''; for await(const chunk of req) raw+=chunk;
+  const body=JSON.parse(raw||'{}');
+  if(url.pathname==='/test/send'){
+   if(body.mode!=='pc'){res.statusCode=400;return json({error:'WRONG_HOST'});}
+   const n=++sends;
+   chat.push({is_user:true,name:'你',mes:body.value,send_date:'u'+n});
+   chat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
+   setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};},1300);
+   return json({ok:true});
+  }
+  res.status=(n)=>{res.statusCode=n;return res;};res.set=(...x)=>res.setHeader(...x);res.json=json;
+  return routes.get(url.pathname)({user:{profile:{handle:'tester'}},body},res);
+ }
+ if(url.pathname==='/api/chats/get')return json([{chat_metadata:{}},...chat]);
+ if(url.pathname==='/test/count')return json({sends});
+ if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}
+ if(url.pathname==='/script.js'){res.setHeader('Content-Type','text/javascript');return res.end(code);}
+ if(url.pathname==='/scripts/chats.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const hasPendingFileAttachment=()=>false;');}
+ if(url.pathname==='/user/images/sample.png'){res.setHeader('Content-Type','image/png');return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGZoAAAAASUVORK5CYII=','base64'));}
+ if(url.pathname.startsWith('/ext/') && /^\/(?:ext)\/(?:[\w.-]+\/)*[\w.-]+$/.test(url.pathname) && !url.pathname.includes('..')){
+  const p='extension/'+url.pathname.slice(5);
+  if(fs.existsSync(p)){res.setHeader('Content-Type', p.endsWith('.css')?'text/css':'text/javascript');return res.end(fs.readFileSync(p));}
+ }
+ res.statusCode=404; res.end();
+}).listen(18876,'127.0.0.1');
