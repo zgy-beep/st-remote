@@ -12,7 +12,7 @@ const localLog = [];
 const seen = new Set();
 let mode = 'off', pinned = null, busy = false, sending = false, retry = null;
 let observation = null, snapshotKey = '', latestError = '', revision = 0, tickRunning = false;
-let lastRows = [];
+let visibleRows = new Map();
 
 const CODES = {
     queued: '手机请求已入队', claimed: '电脑已认领', replied: '回复已保存',
@@ -29,7 +29,7 @@ const CODES = {
     SNAPSHOT_UNAVAILABLE: '未取得有效聊天快照；保留上次画面',
     SNAPSHOT_MISMATCH: '电脑内存和已保存的聊天不同，请在电脑核对后重开聊天',
     API_UNREACHABLE: '无法联系服务端插件', ROUTE_OFF: '服务端插件未加载或会话失效',
-    IMAGE_ERROR: '图卡资源加载失败', TEXT_VISIBLE: '手机已渲染新回复',
+    IMAGE_ERROR: '图卡资源加载失败', IMAGE_RETRY: '图卡暂未就绪，手机正在重试加载', TEXT_VISIBLE: '手机已渲染新回复',
     IMAGE_VISIBLE: '手机已加载新图', BBI_UNMATCHED: '检测到柏宝绘元数据，但当前 swipe 没有匹配的图片',
     WORKER_ARMED: '电脑接单模式已开启', REMOTE_OPEN: '手机遥控模式已开启',
     DISARMED: '已停止', WAIT_CONTEXT: '等待打开原测试聊天',
@@ -84,7 +84,7 @@ const request = (route, target, extra = {}) => post('/api/plugins/st-remote-poc/
 const readChat = async target => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: '跨设备遥控', version: '0.1.1',
+    id: 'st-remote-poc', title: '跨设备遥控', version: '0.1.2',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
 });
@@ -139,7 +139,7 @@ function renderLog() {
         .map(r => `${r.time.slice(11,23)}  ${r.job || '--------'}  ${CODES[r.code] || r.code}${r.reason ? ' · '+(CODES[r.reason] || r.reason) : ''}${r.http ? ' · HTTP '+r.http : ''}`).join('\n') || '暂无诊断事件';
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.1', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.2', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-poc-log.json';
@@ -168,7 +168,7 @@ function setRole(next) {
     revision++;
     pinned = next === 'off' ? null : target;
     mode = next;
-    observation = null; snapshotKey = ''; latestError = ''; lastRows = [];
+    observation = null; snapshotKey = ''; latestError = ''; visibleRows.clear();
     stream.replaceChildren();
     log(next === 'worker' ? 'WORKER_ARMED' : next === 'phone' ? 'REMOTE_OPEN' : 'DISARMED');
     update();
@@ -270,38 +270,90 @@ async function runJob(target, job) {
     catch (e) { log(errorCode(e), short, { http:e.http }); }
     finally { clearInterval(lease); busy = false; }
 }
+function createPicture(path, short, newlySeen) {
+    const wrapper = node('div','nvui-remote-picture');
+    const img = node('img','nvui-remote-image');
+    img.alt = '柏宝绘生成图片';
+    const hint = node('small','nvui-remote-picture-state');
+    hint.setAttribute('role','status');
+    const retryButton = btn('重试加载图片',() => { attempt = 0; load(true); });
+    retryButton.hidden = true;
+    let attempt = 0;
+    function load(bust = false) {
+        retryButton.hidden = true;
+        hint.textContent = '图片加载中…';
+        const url = new URL(path, location.origin);
+        if (bust) url.searchParams.set('stRemoteRetry',String(Date.now()));
+        img.src = url.href;
+    }
+    img.addEventListener('load',() => {
+        hint.textContent = '';
+        retryButton.hidden = true;
+        if (newlySeen) once(`img:${short}:${path}`,'IMAGE_VISIBLE',short);
+    });
+    img.addEventListener('error',() => {
+        if (attempt < 2) {
+            const next = ++attempt;
+            hint.textContent = '图片暂未就绪，稍后重试…';
+            if (newlySeen) once(`retry:${short}:${path}:${next}`,'IMAGE_RETRY',short);
+            setTimeout(() => { if (wrapper.isConnected && attempt === next) load(true); },1500 * next);
+            return;
+        }
+        hint.textContent = '图片暂时无法加载，回复仍可查看。';
+        retryButton.hidden = false;
+        log('IMAGE_ERROR',short);
+    });
+    wrapper.append(img,hint,retryButton);
+    load();
+    return wrapper;
+}
+
 function showRows(rows) {
-    const normalized = rows.slice(-30).map(m => ({ name:m.name || (m.is_user ? '你' : '角色'), user:!!m.is_user,
-        text:cleanText(m.mes), paths:imagePaths(m, location.origin), imageMeta:!!m.extra?.bbiImage }));
+    const counts = new Map();
+    const normalized = rows.slice(-30).map((m,i) => {
+        // 仅作 DOM 元素复用；不要用这个键决定任务身份或写回聊天。
+        const base = JSON.stringify([m.is_user === true,m.send_date ?? null,m.name ?? '',m.send_date ? null : i]);
+        const occurrence = counts.get(base) ?? 0;
+        counts.set(base, occurrence+1);
+        return { key:`${base}:${occurrence}`, name:m.name || (m.is_user ? '你' : '角色'), user:!!m.is_user,
+            text:cleanText(m.mes), paths:imagePaths(m,location.origin), imageMeta:!!m.extra?.bbiImage };
+    });
     const version = JSON.stringify(normalized);
     if (version === snapshotKey) return;
     const initial = !snapshotKey;
     const bottom = initial || stream.scrollHeight - stream.clientHeight - stream.scrollTop < 80;
-    const last = observation?.jobs?.at(-1);
-    const short = last?.id?.slice(0,8) ?? '';
-    const children = normalized.map((m,i) => {
-        const section = node('article', 'nvui-remote-message');
-        section.append(node('strong','',m.name), node('p','',m.text));
-        const old = lastRows[i];
-        if (!initial && short && !m.user && m.text && old?.text !== m.text) once(`t:${short}:${i}`,'TEXT_VISIBLE',short);
-        if (!initial && short && m.imageMeta && !m.paths.length) once(`x:${short}:${i}`,'BBI_UNMATCHED',short);
-        for (const path of m.paths) {
-            const img = node('img', 'nvui-remote-image');
-            img.alt = '柏宝绘生成图片';
-            const newlySeen = !initial && short && !old?.paths?.includes(path);
-            if (newlySeen) {
-                img.addEventListener('load', () => once(`img:${short}:${path}`,'IMAGE_VISIBLE',short));
-                img.addEventListener('error', () => once(`err:${short}:${path}`,'IMAGE_ERROR',short));
-            }
-            img.src = path;
-            section.append(img);
+    const short = observation?.jobs?.at(-1)?.id?.slice(0,8) ?? '';
+    const next = new Map();
+    for (const m of normalized) {
+        const prev = visibleRows.get(m.key);
+        const view = prev ?? { section:node('article','nvui-remote-message'), title:node('strong'), text:node('p'), pictures:new Map() };
+        if (!prev) view.section.append(view.title,view.text);
+        if (view.title.textContent !== m.name) view.title.textContent = m.name;
+        if (view.text.textContent !== m.text) {
+            if (!initial && short && !m.user && m.text) once(`t:${short}:${m.key}`,'TEXT_VISIBLE',short);
+            view.text.textContent = m.text;
         }
-        return section;
-    });
-    stream.replaceChildren(...children);
+        if (!initial && short && m.imageMeta && !m.paths.length) once(`x:${short}:${m.key}`,'BBI_UNMATCHED',short);
+        const nextPaths = new Set(m.paths);
+        for (const [path,el] of view.pictures) if (!nextPaths.has(path)) { el.remove(); view.pictures.delete(path); }
+        let cursor = view.text.nextElementSibling;
+        for (const path of m.paths) {
+            let pic = view.pictures.get(path);
+            if (!pic) { pic = createPicture(path,short,!initial && !!short); view.pictures.set(path,pic); }
+            if (pic !== cursor) view.section.insertBefore(pic,cursor);
+            cursor = pic.nextElementSibling;
+        }
+        next.set(m.key,view);
+    }
+    for (const [key,view] of visibleRows) if (!next.has(key)) view.section.remove();
+    let cursor = stream.firstElementChild;
+    for (const view of next.values()) {
+        if (view.section !== cursor) stream.insertBefore(view.section,cursor);
+        cursor = view.section.nextElementSibling;
+    }
     if (bottom) stream.scrollTop = stream.scrollHeight;
     if (initial) log('SNAPSHOT_OK');
-    lastRows = normalized;
+    visibleRows = next;
     snapshotKey = version;
 }
 async function tick() {

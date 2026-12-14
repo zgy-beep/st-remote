@@ -10,3 +10,5 @@
 .nvui-remote-message {padding:var(--nvui-space-2) 0;overflow-wrap:anywhere;}
 .nvui-remote-message p,.nvui-remote-logs {white-space:pre-wrap;overflow-wrap:anywhere;}
 .nvui-remote-image {max-inline-size:100%;max-block-size:55dvh;object-fit:contain;display:block;border-radius:var(--nvui-radius);}
+.nvui-remote-picture {margin-block: var(--nvui-space-2);}
+.nvui-remote-picture .nvui-btn[hidden] {display:none;}

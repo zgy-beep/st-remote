@@ -23,11 +23,12 @@ export async function sendTextareaMessage() {
   const result=await fetch('/test/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({value,mode:new URLSearchParams(location.search).get('mode')})});
   if(!result.ok) throw Error('MOCK_FAILED');
   const ctx=window.SillyTavern.getContext(); ctx.chat.splice(0,ctx.chat.length,...await getChat());
+  setTimeout(async()=>{ctx.chat.splice(0,ctx.chat.length,...await getChat());},1500);
  } finally {busy=false;}
 }
 `;
 const tag='<bbi_image>sample</bbi_image>';
-let sends=0;
+let sends=0, imageGets=0;
 http.createServer(async (req,res)=>{
  const url=new URL(req.url,'http://localhost');
  const json=(x)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(x));};
@@ -50,10 +51,10 @@ http.createServer(async (req,res)=>{
  if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}
  if(url.pathname==='/script.js'){res.setHeader('Content-Type','text/javascript');return res.end(code);}
  if(url.pathname==='/scripts/chats.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const hasPendingFileAttachment=()=>false;');}
- if(url.pathname==='/user/images/sample.png'){res.setHeader('Content-Type','image/png');return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGZoAAAAASUVORK5CYII=','base64'));}
+ if(url.pathname==='/user/images/sample.png'){if(++imageGets===1){res.statusCode=404;return res.end();}res.setHeader('Content-Type','image/png');return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGZoAAAAASUVORK5CYII=','base64'));}
  if(url.pathname.startsWith('/ext/') && /^\/(?:ext)\/(?:[\w.-]+\/)*[\w.-]+$/.test(url.pathname) && !url.pathname.includes('..')){
   const p='extension/'+url.pathname.slice(5);
   if(fs.existsSync(p)){res.setHeader('Content-Type', p.endsWith('.css')?'text/css':'text/javascript');return res.end(fs.readFileSync(p));}
  }
  res.statusCode=404; res.end();
-}).listen(18876,'127.0.0.1');
+}).listen(Number(process.env.ST_POC_TEST_PORT || 18876),'127.0.0.1');
