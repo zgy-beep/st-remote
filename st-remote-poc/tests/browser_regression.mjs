@@ -105,6 +105,7 @@ try {
         });
         assert.equal(externalSend.status, 200);
         await phone.waitForTimeout(1800);
+        await pc.evaluate(() => window.__mockRefresh());
         assert.equal((await (await fetch(`${base}/test/count`)).json()).sends, 4);
         await phoneCtx.setOffline(false);
         const offlineReply = phone.locator('.nvui-remote-message').filter({ hasText: '模拟回复 4' }).first();
@@ -112,6 +113,63 @@ try {
         await phone.waitForFunction(() => Array.from(document.querySelectorAll('.nvui-remote-message')).some((row) => row.textContent.includes('模拟回复 4') && row.querySelector('img')?.naturalWidth > 0), null, { timeout: 12000 });
         assert.equal(await input.inputValue(), '切聊天时保留');
         assert.equal((await (await fetch(`${base}/test/count`)).json()).sends, 4, 'reconnect must not replay an enqueue');
+
+        await phone.locator('.nvui-remote-message').filter({ hasText: '模拟回复 3' }).first().click();
+        const detailDialog = phone.locator('dialog.nvui-remote-detail');
+        await detailDialog.waitFor({ state: 'visible', timeout: 5000 });
+        await detailDialog.getByRole('button', { name: '编辑电脑此楼', exact: true }).click();
+        await detailDialog.getByRole('textbox', { name: '编辑此楼原文', exact: true }).fill('编辑后的回复 3');
+        await detailDialog.getByRole('button', { name: '保存到电脑', exact: true }).click();
+        await detailDialog.waitFor({ state: 'hidden', timeout: 5000 });
+        try {
+            await phone.waitForFunction(() => document.querySelector('.nvui-remote-stream')?.innerText.includes('编辑后的回复 3'), null, { timeout: 12000 });
+        } catch (error) {
+            console.error('EDIT DEBUG', await phone.evaluate(() => ({
+                state: document.querySelector('.nvui-remote-state')?.textContent,
+                stream: document.querySelector('.nvui-remote-stream')?.innerText.slice(-600),
+                logs: document.querySelector('.nvui-remote-logs')?.textContent,
+            })), await (await fetch(`${base}/test/count`)).json());
+            throw error;
+        }
+        let detailCounts = await (await fetch(`${base}/test/count`)).json();
+        assert.deepEqual({ edits: detailCounts.edits, sends: detailCounts.sends }, { edits: 1, sends: 4 });
+
+        await phone.locator('.nvui-remote-message').filter({ hasText: '编辑后的回复 3' }).first().click();
+        await detailDialog.waitFor({ state: 'visible', timeout: 5000 });
+        await detailDialog.getByRole('button', { name: '删除电脑此楼', exact: true }).click();
+        await detailDialog.getByRole('button', { name: '再点一次确认删除此楼', exact: true }).click();
+        await detailDialog.waitFor({ state: 'hidden', timeout: 5000 });
+        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.innerText.includes('编辑后的回复 3'), null, { timeout: 12000 });
+        detailCounts = await (await fetch(`${base}/test/count`)).json();
+        assert.deepEqual({ edits: detailCounts.edits, deletes: detailCounts.deletes }, { edits: 1, deletes: 1 });
+
+        const rollButton = phone.getByRole('button', { name: '让电脑重新 Roll 最后一条回复', exact: true });
+        await rollButton.waitFor({ state: 'visible', timeout: 6000 });
+        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-recovery button')?.disabled, null, { timeout: 8000 });
+        await rollButton.click();
+        await phone.waitForFunction(() => Array.from(document.querySelectorAll('.nvui-remote-message')).some((row) => row.textContent.includes('重 Roll 回复 1') && row.querySelector('img')?.naturalWidth > 0), null, { timeout: 20000 });
+        let counts = await (await fetch(`${base}/test/count`)).json();
+        assert.deepEqual({ sends: counts.sends, rolls: counts.rolls, deletes: counts.deletes, edits: counts.edits }, { sends: 4, rolls: 1, deletes: 1, edits: 1 });
+        await pc.evaluate(() => window.__mockRefresh());
+
+        const deleteButton = phone.getByRole('button', { name: '删除电脑上的最后一条回复', exact: true });
+        await deleteButton.waitFor({ state: 'visible', timeout: 6000 });
+        await phone.waitForFunction(() => !Array.from(document.querySelectorAll('.nvui-remote-recovery button')).at(-1)?.disabled, null, { timeout: 8000 });
+        await deleteButton.click();
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-recovery button:last-child')?.textContent.includes('再点一次确认删除'));
+        await deleteButton.click();
+        try {
+            await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.innerText.includes('重 Roll 回复 1'), null, { timeout: 12000 });
+        } catch (error) {
+            console.error('DELETE DEBUG', await phone.evaluate(() => ({
+                state: document.querySelector('.nvui-remote-state')?.textContent,
+                stream: document.querySelector('.nvui-remote-stream')?.innerText.slice(-300),
+                logs: document.querySelector('.nvui-remote-logs')?.textContent,
+            })), await (await fetch(`${base}/test/count`)).json());
+            throw error;
+        }
+        counts = await (await fetch(`${base}/test/count`)).json();
+        assert.deepEqual({ sends: counts.sends, rolls: counts.rolls, deletes: counts.deletes, edits: counts.edits }, { sends: 4, rolls: 1, deletes: 2, edits: 1 });
 
         await phone.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).click();
         const diagnostics = await phone.locator('.nvui-remote-logs').innerText();
@@ -213,7 +271,7 @@ try {
         assert.deepEqual(errors, []);
         await context.close();
     }
-    console.log(JSON.stringify({ ok: true, covered: ['3-round-send-once', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
+    console.log(JSON.stringify({ ok: true, covered: ['3-round-send-once', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
 } finally {
     await browser.close();
     for (const child of hosts) child.kill();

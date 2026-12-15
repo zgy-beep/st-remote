@@ -130,6 +130,24 @@ test('display uses the supplied native formatter and falls back without exposing
     });
     assert.deepEqual(filtered,{mode:'text',text:'正文  可见',degraded:true,blocked:false});
 
+    const styled=renderDisplayMessage('正文<secret>x</secret>',message,{
+        format:()=>{throw new Error('formatter failed');},
+        filterOnly:()=> '<span class="beautified">正文可见</span>',
+        sanitize:()=> '<span class="beautified">正文可见</span>',
+    });
+    assert.equal(styled.mode,'html');
+    assert.equal(styled.html,'<span class="beautified">正文可见</span>');
+    assert.equal(styled.degraded,true);
+
+    const sanitizeFailed=renderDisplayMessage('正文<secret>x</secret>',message,{
+        format:()=>{throw new Error('formatter failed');},
+        filterOnly:()=> '<span>正文可见</span>',
+        sanitize:()=>{throw new Error('sanitize failed');},
+    });
+    assert.equal(sanitizeFailed.mode,'text');
+    assert.equal(sanitizeFailed.text,DISPLAY_BLOCKED_TEXT);
+    assert.equal(sanitizeFailed.blocked,true);
+
     const blocked=renderDisplayMessage('正文<secret>x</secret>',message,{
         format:()=>{throw new Error('formatter failed');},
         filterOnly:()=>{throw new Error('filter failed');},
@@ -224,4 +242,30 @@ test('chat version rejects path traversal and absent directories',()=>{
     assert.equal(observe({avatar:'poc.png',chat:'poc'}), null);
     assert.equal(observe({avatar:'../evil.png',chat:'poc'}, {chats:'/tmp/chats'}), null);
     assert.equal(observe({avatar:'poc.png',chat:'../evil'}, {chats:'/tmp/chats'}), null);
+});
+
+test('recovery actions are referenced, deduplicated and finish without send states',()=>{
+    const {call,tab}=fixture();
+    call('worker',{tab,take:true});
+    const ref={index:2,sendDate:'a2',swipeId:1,isUser:false};
+    const deleteId='d'.repeat(32);
+    assert.equal(call('enqueue',{requestId:'e'.repeat(32),action:'delete',ref:{index:2}}).status,400);
+    assert.equal(call('enqueue',{requestId:deleteId,action:'delete',ref}).data.state,'queued');
+    assert.equal(call('enqueue',{requestId:deleteId,action:'delete',ref}).data.state,'queued');
+    const claimed=call('worker',{tab,take:true}).data.job;
+    assert.equal(claimed.action,'delete');
+    assert.deepEqual(claimed.ref,ref);
+    assert.equal(claimed.text,undefined);
+    assert.equal(call('finish',{tab,id:deleteId,claim:claimed.claim,state:'replied'}).status,409);
+    const finished=call('finish',{tab,id:deleteId,claim:claimed.claim,state:'done'}).data;
+    assert.equal(finished.state,'done');
+    assert.equal(finished.action,'delete');
+    assert.equal(finished.reason,'MESSAGE_DELETED');
+    call('worker',{tab,take:true});
+    const rollId='f'.repeat(32);
+    assert.equal(call('enqueue',{requestId:rollId,action:'roll',ref}).data.state,'queued');
+    const roll=call('worker',{tab,take:true}).data.job;
+    assert.equal(roll.action,'roll');
+    assert.equal(call('finish',{tab,id:rollId,claim:roll.claim,state:'done'}).data.reason,'ROLL_FINISHED');
+    assert.ok(!JSON.stringify(call('observe').data).includes('hello'));
 });

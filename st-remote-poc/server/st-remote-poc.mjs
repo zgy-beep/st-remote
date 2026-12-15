@@ -37,7 +37,15 @@ function chatVersion(target, user) {
         return null;
     }
 }
-const safe = ({ id, state, created, updated, reason, steps }) => ({ id, state, created, updated, reason, steps });
+const ACTIONS = new Set(['send', 'delete', 'roll', 'edit']);
+function recoveryRef(ref) {
+    if (!ref || typeof ref !== 'object' || !Number.isInteger(ref.index) || ref.index < 0 || ref.index > 1000000) return null;
+    if (typeof ref.sendDate !== 'string' || ref.sendDate.length > 200) return null;
+    if (!Number.isInteger(ref.swipeId) || ref.swipeId < 0 || ref.swipeId > 10000) return null;
+    if (typeof ref.isUser !== 'boolean') return null;
+    return { index: ref.index, sendDate: ref.sendDate, swipeId: ref.swipeId, isUser: ref.isUser };
+}
+const safe = ({ id, action, state, created, updated, reason, steps }) => ({ id, action, state, created, updated, reason, steps });
 
 export function makeRouter(router, now = Date.now) {
     const users = new Map();
@@ -77,16 +85,25 @@ export function makeRouter(router, now = Date.now) {
     router.post('/enqueue', route(({ u, body, key, t, res }) => {
         if (body.epoch !== epoch) return res.status(409).json({ error: 'QUEUE_RESET' });
         const { requestId, text } = body;
-        if (!ID.test(requestId ?? '') || typeof text !== 'string' || !text.trim() ||
-            text.length > 4000 || /^[\t ]*\//m.test(text.trim()) || text.includes('\0'))
-            return res.status(400).json({ error: 'INVALID_MESSAGE' });
+        const action = body.action ?? 'send';
+        if (!ID.test(requestId ?? '') || !ACTIONS.has(action)) return res.status(400).json({ error: 'INVALID_MESSAGE' });
+        let ref = null;
+        if (action === 'send') {
+            if (typeof text !== 'string' || !text.trim() || text.length > 4000 || /^[\t ]*\//m.test(text.trim()) || text.includes('\0'))
+                return res.status(400).json({ error: 'INVALID_MESSAGE' });
+        } else {
+            ref = recoveryRef(body.ref);
+            if (!ref) return res.status(400).json({ error: 'INVALID_MESSAGE' });
+            if (action === 'edit' && (typeof text !== 'string' || text.length > 20000 || text.includes('\0')))
+                return res.status(400).json({ error: 'INVALID_MESSAGE' });
+        }
         const prev = u.jobs.get(requestId);
         if (prev) return prev.key === key ? res.json(safe(prev)) : res.status(409).json({ error: 'REQUEST_CONFLICT' });
         if (!live(u, t) || u.worker.key !== key) return res.status(409).json({ error: 'WORKER_OFFLINE' });
         if (active(u)) return res.status(409).json({ error: 'WORKER_BUSY' });
         if (!u.worker.ready) return res.status(409).json({ error: 'WORKER_NOT_READY' });
         if (u.jobs.size >= 80) return res.status(429).json({ error: 'TEST_QUEUE_LIMIT' });
-        const job = { id: requestId, key, text, state: 'queued', created: t, updated: t, reason: '', steps: [{ state: 'queued', time: t, reason: '' }] };
+        const job = { id: requestId, key, action, ...(ref ? { ref } : {}), ...(action === 'send' || action === 'edit' ? { text } : {}), state: 'queued', created: t, updated: t, reason: '', steps: [{ state: 'queued', time: t, reason: '' }] };
         u.jobs.set(job.id, job);
         return res.json(safe(job));
     }));
@@ -104,15 +121,21 @@ export function makeRouter(router, now = Date.now) {
         job.worker = body.tab;
         job.claim = randomUUID();
         mark(job, 'claimed', '', t);
-        return res.json({ job: { id: job.id, claim: job.claim, text } });
+        return res.json({ job: { id: job.id, claim: job.claim, action: job.action, ...(job.action === 'send' || job.action === 'edit' ? { text } : {}), ...(job.ref ? { ref: job.ref } : {}) } });
     }));
     router.post('/finish', route(({ u, body, key, t, res }) => {
         const job = u.jobs.get(body.id);
         if (!job || job.key !== key || job.worker !== body.tab || job.claim !== body.claim)
             return res.status(409).json({ error: 'CLAIM_UNAVAILABLE' });
-        const transitions = { claimed: ['replied','blocked','unknown'], replied: ['done','image_timeout','unknown'] };
+        const transitions = job.action === 'send'
+            ? { claimed: ['replied','blocked','unknown'], replied: ['done','image_timeout','unknown'] }
+            : { claimed: ['done','blocked','unknown'] };
         if (job.state === body.state) return res.json(safe(job));
-        const reasons = { replied: 'REPLY_SAVED', blocked: 'LOCAL_CONTEXT_CHANGED', unknown: 'VERIFY_LOCALLY', done: 'IMAGE_SAVED', image_timeout: 'IMAGE_NOT_OBSERVED' };
+        const reasons = {
+            replied: 'REPLY_SAVED', blocked: 'LOCAL_CONTEXT_CHANGED', unknown: 'VERIFY_LOCALLY',
+            done: job.action === 'delete' ? 'MESSAGE_DELETED' : job.action === 'roll' ? 'ROLL_FINISHED' : job.action === 'edit' ? 'EDIT_SAVED' : 'IMAGE_SAVED',
+            image_timeout: 'IMAGE_NOT_OBSERVED',
+        };
         if (!transitions[job.state]?.includes(body.state)) return res.status(409).json({ error: 'INVALID_RESULT' });
         mark(job, body.state, reasons[body.state], t);
         return res.json(safe(job));

@@ -9,6 +9,21 @@ import { getRegexedString } from '/scripts/extensions/regex/engine.js';
 import { canUseNegativeLookbehind, escapeHtml, escapeRegex } from '/scripts/utils.js';
 import { decodeStyleTags, encodeStyleTags } from '/scripts/chats.js';
 
+export function sanitizeSnapshotHtml(mes, c) {
+    void c;
+    const config = {
+        RETURN_DOM: false,
+        RETURN_DOM_FRAGMENT: false,
+        RETURN_TRUSTED_TYPE: false,
+        MESSAGE_SANITIZE: true,
+        ADD_TAGS: ['custom-style'],
+    };
+    mes = encodeStyleTags(mes);
+    mes = DOMPurify.sanitize(mes, config);
+    mes = decodeStyleTags(mes, { prefix: '.mes_text ' });
+    return mes;
+}
+
 export function formatSnapshotMessage(raw, message, c) {
     let mes = String(raw ?? '');
     if (!mes) return '';
@@ -87,15 +102,5 @@ export function formatSnapshotMessage(raw, message, c) {
         mes = mes.replace(new RegExp(`(^|\\n)${escapeRegex(ch_name)}:`, 'g'), '$1');
     }
 
-    const config = {
-        RETURN_DOM: false,
-        RETURN_DOM_FRAGMENT: false,
-        RETURN_TRUSTED_TYPE: false,
-        MESSAGE_SANITIZE: true,
-        ADD_TAGS: ['custom-style'],
-    };
-    mes = encodeStyleTags(mes);
-    mes = DOMPurify.sanitize(mes, config);
-    mes = decodeStyleTags(mes, { prefix: '.mes_text ' });
-    return mes;
+    return sanitizeSnapshotHtml(mes, c);
 }

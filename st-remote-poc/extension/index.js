@@ -3,7 +3,7 @@ import { hasPendingFileAttachment } from '/scripts/chats.js';
 import { getRegexedString, getRegexScripts } from '/scripts/extensions/regex/engine.js';
 import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
 import { describeSnapshotMessage, digest, displaySignature, renderDisplayMessage, snapshotDepthMap } from './display.js';
-import { formatSnapshotMessage } from './native-display.js';
+import { formatSnapshotMessage, sanitizeSnapshotHtml } from './native-display.js';
 import './ui-kit/nvui-api.js';
 
 const Kit = globalThis.NVUI;
@@ -20,6 +20,7 @@ const seen = new Set();
 const displayCache = new Map();
 const imageRatios = new Map();
 let mode = 'off', pinned = null, busy = false, sending = false, retry = null;
+let recoveryRetry = null, confirmDelete = false, confirmDeleteTimer = 0;
 let observation = null, latestError = '', revision = 0, tickRunning = false;
 let refreshRequested = false, tickController = null;
 let visibleRows = new Map();
@@ -55,6 +56,10 @@ const CODES = {
     SNAPSHOT_OK: '聊天快照读取成功', NETWORK_TIMEOUT: '网络请求超时', OFFLINE: '手机离线，等待网络恢复', ONLINE: '网络已恢复，正在补齐',
     DISPLAY_FALLBACK: '原生显示转换失败，已按显示过滤结果纯文本降级',
     DISPLAY_BLOCKED: '原生显示过滤失败，已隐藏该楼内容',
+    RECOVERY_DELETE_DONE: '电脑已删除最后一条回复', RECOVERY_ROLL_DONE: '电脑已完成重新 Roll',
+    RECOVERY_EDIT_DONE: '电脑已保存楼层编辑', EDIT_SAVED: '编辑后的楼层已保存',
+    MESSAGE_DELETED: '回复已从电脑聊天删除', ROLL_FINISHED: '电脑已重新生成回复',
+    CONFIRM_DELETE: '再点一次确认删除电脑最后回复', RECOVERY_START: '电脑开始执行恢复操作',
 };
 function log(code, job = '', meta = {}) {
     localLog.push({ time: new Date().toISOString(), code, job, ...meta });
@@ -113,7 +118,7 @@ const request = (route, target, extra = {}, signal) => post('/api/plugins/st-rem
 const readChat = async (target, signal) => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }, signal));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.6',
+    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.7',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
     onClose: onPanelClose,
@@ -141,9 +146,40 @@ input.rows = 3;
 const submit = btn('发送到电脑', () => void submitMessage(), true);
 const composer = node('div', 'nvui-remote-actions nvui-remote-compose');
 composer.append(input, submit);
+const rollButton = btn('电脑重新 Roll', () => void submitRecovery('roll'));
+rollButton.setAttribute('aria-label', '让电脑重新 Roll 最后一条回复');
+const deleteReplyButton = btn('删除电脑最后回复', () => armDeleteReply());
+deleteReplyButton.setAttribute('aria-label', '删除电脑上的最后一条回复');
+const recoveryBar = node('div', 'nvui-remote-actions nvui-remote-recovery');
+recoveryBar.append(rollButton, deleteReplyButton);
+const detail = document.createElement('dialog');
+detail.className = 'nvui-remote-detail';
+detail.setAttribute('aria-label', '楼层消息详情与编辑');
+const detailHeader = node('div', 'nvui-remote-detail-header');
+const detailTitle = node('strong', 'nvui-remote-detail-title');
+const detailBack = btn('返回遥控面板', closeFloorDetail);
+detailHeader.append(detailTitle, detailBack);
+const detailView = node('div', 'nvui-remote-message-text nvui-remote-detail-text');
+const detailEditor = node('textarea', 'nvui-input nvui-remote-detail-editor');
+detailEditor.setAttribute('aria-label', '编辑此楼原文');
+detailEditor.rows = 10;
+detailEditor.maxLength = 20000;
+detailEditor.hidden = true;
+const detailActions = node('div', 'nvui-remote-actions');
+const detailEditButton = btn('编辑电脑此楼', () => beginDetailEdit());
+const detailSaveButton = btn('保存到电脑', () => void saveFloorEdit(), true);
+const detailCancelEditButton = btn('取消编辑', () => endDetailEdit());
+const detailDeleteButton = btn('删除电脑此楼', () => armDetailDelete());
+const detailRollButton = btn('电脑重新 Roll 此楼', () => void rollFloorFromDetail());
+detailSaveButton.hidden = true;
+detailCancelEditButton.hidden = true;
+detailActions.append(detailEditButton, detailSaveButton, detailCancelEditButton, detailDeleteButton, detailRollButton);
+detail.append(detailHeader, detailView, detailActions, detailEditor);
+document.body.append(detail);
 panel.addNode('chat', connected);
 panel.addNode('chat', roleBar);
 panel.addNode('chat', stream);
+panel.addNode('chat', recoveryBar);
 panel.addNode('chat', composer);
 stream.closest('.nvui-tabpane')?.classList.add('nvui-remote-chatpane');
 const list = node('pre', 'nvui-remote-logs');
@@ -163,6 +199,7 @@ panel.addNode('logs', list);
 panel.panel.addEventListener('click', (event) => {
     if (event.target.closest?.('.nvui-tab,.nvui-bottom-nav-item')) setTimeout(scheduleLogRender, 0);
 });
+let detailIndex = -1, detailConfirmDelete = false, detailConfirmTimer = 0;
 function diagnostic() {
     const steps = (observation?.jobs ?? []).flatMap(j => j.steps.map(s => ({
         time: new Date(s.time).toISOString(), code: s.state, reason: s.reason, job: j.id.slice(0, 8),
@@ -185,7 +222,7 @@ function renderLog() {
     logDirty = false;
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.6', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.7', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-log.json';
@@ -195,19 +232,172 @@ function exportLog() {
 function setText(el, text) {
     if (el.textContent !== text) el.textContent = text;
 }
+function recoveryTarget(action, index = latestSnapshot.length - 1) {
+    if (!hasRendered || !latestSnapshot.length) return null;
+    const row = latestSnapshot[index];
+    if (!row || row.is_system) return null;
+    if (action === 'roll' && index !== latestSnapshot.length - 1) return null;
+    return {
+        action,
+        ref: {
+            index,
+            sendDate: typeof row.send_date === 'string' ? row.send_date : '',
+            swipeId: Number.isInteger(row.swipe_id) ? row.swipe_id : 0,
+            isUser: !!row.is_user,
+        },
+    };
+}
+function jobLabel(job) {
+    if (!job) return '';
+    if (job.action === 'delete') {
+        return { queued:'删除请求已入队', claimed:'电脑正在删除回复', done:'电脑已删除回复', blocked:'删除任务未执行', unknown:'删除结果未知，请在电脑检查' }[job.state] ?? job.state;
+    }
+    if (job.action === 'roll') {
+        return { queued:'重 Roll 已入队', claimed:'电脑正在重新 Roll', done:'电脑已完成重 Roll', blocked:'重 Roll 未执行', unknown:'重 Roll 结果未知，请在电脑检查' }[job.state] ?? job.state;
+    }
+    return CODES[job.state] ?? job.state;
+}
+function resetDeleteConfirm() {
+    if (confirmDeleteTimer) clearTimeout(confirmDeleteTimer);
+    confirmDeleteTimer = 0;
+    confirmDelete = false;
+}
+function resetDetailConfirm() {
+    if (detailConfirmTimer) clearTimeout(detailConfirmTimer);
+    detailConfirmTimer = 0;
+    detailConfirmDelete = false;
+}
+function endDetailEdit() {
+    detailEditor.hidden = true;
+    detailEditor.value = '';
+    detailEditButton.hidden = false;
+    detailSaveButton.hidden = true;
+    detailCancelEditButton.hidden = true;
+}
+function closeFloorDetail() {
+    resetDetailConfirm();
+    if (detail.open) detail.close();
+    detailIndex = -1;
+    detailView.replaceChildren();
+    endDetailEdit();
+    detailDeleteButton.hidden = false;
+    detailDeleteButton.textContent = '删除电脑此楼';
+}
+function openFloorDetail(index) {
+    const row = latestSnapshot[index];
+    const view = [...visibleRows.values()].find((item) => item.messageId === index);
+    if (!row || !view) return;
+    resetDetailConfirm();
+    endDetailEdit();
+    detailIndex = index;
+    const name = row.name || (row.is_user ? '你' : '角色');
+    detailTitle.textContent = `第 ${index + 1} 楼 · ${name}`;
+    detailView.replaceChildren();
+    detailView.className = `nvui-remote-message-text nvui-remote-detail-text nvui-remote-message-text--${view.displayMode}`;
+    if (view.displayMode === 'html') detailView.innerHTML = view.text.innerHTML;
+    else detailView.textContent = view.text.textContent;
+    const system = row.is_system === true;
+    detailEditButton.hidden = system;
+    detailDeleteButton.hidden = system;
+    detailDeleteButton.textContent = '删除电脑此楼';
+    detailRollButton.hidden = system || index !== latestSnapshot.length - 1;
+    if (!detail.open) detail.showModal();
+}
+function beginDetailEdit() {
+    if (detailIndex < 0 || !latestSnapshot[detailIndex]) return;
+    detailEditor.value = latestSnapshot[detailIndex].mes;
+    detailEditor.hidden = false;
+    detailEditButton.hidden = true;
+    detailSaveButton.hidden = false;
+    detailCancelEditButton.hidden = false;
+    detailEditor.focus();
+}
+async function saveFloorEdit() {
+    if (detailIndex < 0) return;
+    if (await submitRecovery('edit', detailIndex, detailEditor.value)) closeFloorDetail();
+}
+function armDetailDelete() {
+    if (detailIndex < 0 || detailDeleteButton.disabled) return;
+    if (!detailConfirmDelete) {
+        detailConfirmDelete = true;
+        detailDeleteButton.textContent = '再点一次确认删除此楼';
+        detailConfirmTimer = setTimeout(() => { detailConfirmDelete = false; detailConfirmTimer = 0; detailDeleteButton.textContent = '删除电脑此楼'; }, 4000);
+        return;
+    }
+    resetDetailConfirm();
+    void submitRecovery('delete', detailIndex).then((ok) => { if (ok) closeFloorDetail(); });
+}
+async function rollFloorFromDetail() {
+    if (detailIndex < 0) return;
+    if (await submitRecovery('roll', detailIndex)) closeFloorDetail();
+}
+function armDeleteReply() {
+    if (deleteReplyButton.disabled) return;
+    if (!confirmDelete) {
+        confirmDelete = true;
+        confirmDeleteTimer = setTimeout(() => { confirmDelete = false; confirmDeleteTimer = 0; update(); }, 4000);
+        update();
+        return;
+    }
+    resetDeleteConfirm();
+    void submitRecovery('delete');
+}
+async function submitRecovery(action, index = latestSnapshot.length - 1, editText = null) {
+    if (mode !== 'phone' || sending || !sameChat(pinned, current())) return;
+    if (recoveryRetry && recoveryRetry.action !== action) return;
+    const target = recoveryTarget(action, index);
+    if (!target) return;
+    if (!recoveryRetry) {
+        if (!observation?.epoch) return;
+        if (action === 'edit' && (typeof editText !== 'string' || editText.length > 20000 || editText.includes('\0'))) return;
+        recoveryRetry = { ...target, ...(action === 'edit' ? { text: editText } : {}), requestId: id(), epoch: observation.epoch };
+    }
+    const pending = recoveryRetry;
+    sending = true; update();
+    try {
+        const job = await request('enqueue', pinned, {
+            action: pending.action, ref: pending.ref, requestId: pending.requestId, epoch: pending.epoch,
+            ...(pending.action === 'edit' ? { text: pending.text } : {}),
+        });
+        observation = { ...observation, ready:false, jobs:[...(observation?.jobs ?? []).filter(j => j.id !== job.id), job] };
+        recoveryRetry = null; latestError = ''; resetDeleteConfirm();
+        return true;
+    } catch (e) {
+        latestError = errorCode(e);
+        if (['WORKER_OFFLINE','WORKER_BUSY','WORKER_NOT_READY','QUEUE_RESET','INVALID_MESSAGE','TEST_QUEUE_LIMIT','REQUEST_CONFLICT'].includes(latestError)) recoveryRetry = null;
+        else log('REQUEST_RETRY', pending.requestId.slice(0,8));
+        log(latestError, pending.requestId.slice(0,8), { http:e.http });
+    } finally { sending = false; update(); }
+    return false;
+}
 function update() {
     const same = sameChat(pinned, current());
     composer.hidden = mode !== 'phone';
     stream.hidden = mode !== 'phone' || !same;
     const last = observation?.jobs?.at(-1);
+    const active = ['queued','claimed','replied'].includes(last?.state);
     const basis = !same ? '等待打开原测试聊天' : mode === 'worker' ?
         (busy ? '电脑正在执行' : (deskReady(pinned) ? '电脑可接单' : '电脑在线，当前不能接单')) : observation?.ready ? '电脑可接单' : observation?.online ? '电脑在线，当前不能接单' : '等待电脑接单';
     setText(connected, mode === 'off' ? '未启用。请先打开已保存的单人测试聊天。' :
-        basis + (last ? ' · ' + (CODES[last.state] ?? last.state) : '') + (latestError ? ' · ' + (CODES[latestError] ?? latestError) : ''));
-    const disabled = sending || !same || !hasRendered || (retry === null && (!observation?.ready || ['queued','claimed','replied'].includes(last?.state)));
+        basis + (last ? ' · ' + jobLabel(last) : '') + (latestError ? ' · ' + (CODES[latestError] ?? latestError) : ''));
+    const disabled = sending || !!recoveryRetry || !same || !hasRendered || (retry === null && (!observation?.ready || active));
     if (submit.disabled !== disabled) submit.disabled = disabled;
     setText(submit, retry ? '查询／重试原请求' : '发送到电脑');
     if (input.readOnly !== !!retry) input.readOnly = !!retry;
+    const rollTarget = recoveryTarget('roll');
+    const deleteTarget = recoveryTarget('delete');
+    const retryRoll = recoveryRetry?.action === 'roll';
+    const retryDelete = recoveryRetry?.action === 'delete';
+    recoveryBar.hidden = mode !== 'phone' || !same;
+    rollButton.hidden = !rollTarget && !retryRoll;
+    deleteReplyButton.hidden = !deleteTarget && !retryDelete;
+    const recoveryLocked = sending || !same || !hasRendered || (recoveryRetry === null && (!observation?.ready || active));
+    const rollDisabled = recoveryLocked || (!!recoveryRetry && !retryRoll) || (!retryRoll && !rollTarget);
+    const deleteDisabled = recoveryLocked || (!!recoveryRetry && !retryDelete) || (!retryDelete && !deleteTarget);
+    if (rollButton.disabled !== rollDisabled) rollButton.disabled = rollDisabled;
+    if (deleteReplyButton.disabled !== deleteDisabled) deleteReplyButton.disabled = deleteDisabled;
+    setText(rollButton, retryRoll ? '查询／重试原 Roll' : '电脑重新 Roll');
+    setText(deleteReplyButton, retryDelete ? '查询／重试原删除' : confirmDelete ? '再点一次确认删除' : '删除电脑最后回复');
 }
 function abortPhoneTick() {
     refreshRequested = false;
@@ -218,7 +408,7 @@ function onPanelClose() {
     if (logFrame) { cancelAnimationFrame(logFrame); logFrame = 0; }
 }
 function setRole(next) {
-    if (busy || sending || retry) return;
+    if (busy || sending || retry || recoveryRetry) return;
     const target = current();
     if (next !== 'off' && !target) { log('WAIT_CONTEXT'); connected.textContent = '请先打开一个已保存的单人测试聊天。'; return; }
     if (mode === 'worker' && pinned) void request('worker', pinned, { tab, off:true }).catch(() => {});
@@ -227,6 +417,7 @@ function setRole(next) {
     pinned = next === 'off' ? null : target;
     mode = next;
     observation = null; latestError = '';
+    recoveryRetry = null; resetDeleteConfirm();
     for (const view of visibleRows.values()) disposeView(view);
     visibleRows.clear();
     latestSnapshot = []; hasRendered = false; snapshotVersion = null; currentGeneration = '';
@@ -296,39 +487,99 @@ async function runJob(target, job) {
         const baseline = await readChat(target);
         if (!deskReady(target)) throw Error('LOCAL_CONTEXT_CHANGED');
         if (!equalRows(baseline, ctx().chat)) throw Error('SNAPSHOT_MISMATCH');
-        // 原生入口直接读取输入框；仅接受纯文本，避免把手机输入解析成斜杠命令。
-        if (typeof job.text !== 'string' || /^[\t ]*\//m.test(job.text.trim())) throw Error('INVALID_MESSAGE');
-        const field = document.querySelector('#send_textarea');
-        field.value = job.text;
-        state = 'unknown';
-        log('SEND_START', short);
-        try { await sendTextareaMessage(); }
-        finally { if (field.value === job.text) field.value = ''; }
-        let replyIndex = -1, replyKey = null;
-        for (let i=0; i<4 && sameChat(target,current()); i++) {
-            const latest = await readChat(target);
-            if (hasNewReply(baseline, latest)) {
-                replyIndex = latest.findIndex((m,i) => i > baseline.length && !m.is_user && !m.is_system && cleanText(m.mes));
-                const row = latest[replyIndex];
-                replyKey = [cleanText(row.mes), row.swipe_id ?? 0, row.send_date];
-                await finish('replied');
-                state = 'image_timeout';
-                log('REPLY_SAVED',short);
-                break;
+        if (job.action === 'delete' || job.action === 'roll' || job.action === 'edit') {
+            const ref = job.ref;
+            const row = ref ? baseline[ref.index] : null;
+            const matchesTarget = row && (job.action !== 'roll' || ref.index === baseline.length - 1) &&
+                row.send_date === ref.sendDate && (row.swipe_id ?? 0) === ref.swipeId && !!row.is_user === ref.isUser &&
+                (job.action !== 'delete' || !row.is_user);
+            if (!matchesTarget) throw Error('LOCAL_CONTEXT_CHANGED');
+            const c = ctx();
+            state = 'unknown';
+            log('RECOVERY_START', short);
+            if (job.action === 'delete') {
+                if (typeof c.deleteMessage !== 'function') throw Error('LOCAL_CONTEXT_CHANGED');
+                await c.deleteMessage(ref.index);
+                for (let i = 0; i < 8; i++) {
+                    const latest = await readChat(target);
+                    if (!latest[ref.index] || latest[ref.index].send_date !== ref.sendDate) {
+                        state = 'done'; log('RECOVERY_DELETE_DONE', short); break;
+                    }
+                    await wait(300);
+                }
+            } else if (job.action === 'roll') {
+                if (typeof c.generate !== 'function') throw Error('LOCAL_CONTEXT_CHANGED');
+                const beforeLength = baseline.length;
+                const beforeSwipe = row.swipe_id ?? 0;
+                const beforeText = cleanText(row.mes);
+                await c.generate('regenerate');
+                for (let i = 0; i < 8; i++) {
+                    const latest = await readChat(target);
+                    const last = latest.at(-1);
+                    const changed = last && !last.is_user && !last.is_system && cleanText(last.mes) && (
+                        latest.length > beforeLength || (last.swipe_id ?? 0) !== beforeSwipe ||
+                        last.send_date !== row.send_date || cleanText(last.mes) !== beforeText
+                    );
+                    if (changed) { state = 'done'; log('RECOVERY_ROLL_DONE', short); break; }
+                    await wait(400);
+                }
+            } else {
+                if (typeof job.text !== 'string' || job.text.length > 20000 || job.text.includes('\0')) throw Error('INVALID_MESSAGE');
+                const editButton = document.querySelector(`.mes[mesid="${ref.index}"] .mes_edit`);
+                if (!editButton) throw Error('LOCAL_CONTEXT_CHANGED');
+                editButton.click();
+                let editor = null;
+                for (let i = 0; i < 10 && !editor; i++) {
+                    await wait(100);
+                    editor = document.querySelector('#curEditTextarea');
+                }
+                if (!editor) throw Error('LOCAL_CONTEXT_CHANGED');
+                editor.value = job.text;
+                editor.dispatchEvent(new Event('input', { bubbles:true }));
+                const confirmButton = document.querySelector(`.mes[mesid="${ref.index}"] .mes_edit_done`);
+                if (!confirmButton) throw Error('LOCAL_CONTEXT_CHANGED');
+                confirmButton.click();
+                for (let i = 0; i < 10; i++) {
+                    const latest = await readChat(target);
+                    if (latest[ref.index]?.mes === job.text) { state = 'done'; log('RECOVERY_EDIT_DONE', short); break; }
+                    await wait(300);
+                }
             }
-            await wait(800);
-        }
-        if (replyKey) {
-            const deadline = Date.now() + 120000;
-            while (Date.now() < deadline && sameChat(target,current())) {
-                const row = (await readChat(target))[replyIndex];
-                if (!row || JSON.stringify([cleanText(row.mes), row.swipe_id ?? 0, row.send_date]) !== JSON.stringify(replyKey)) {
-                    state = 'unknown'; break;
+        } else {
+            // 原生入口直接读取输入框；仅接受纯文本，避免把手机输入解析成斜杠命令。
+            if (typeof job.text !== 'string' || /^[\t ]*\//m.test(job.text.trim())) throw Error('INVALID_MESSAGE');
+            const field = document.querySelector('#send_textarea');
+            field.value = job.text;
+            state = 'unknown';
+            log('SEND_START', short);
+            try { await sendTextareaMessage(); }
+            finally { if (field.value === job.text) field.value = ''; }
+            let replyIndex = -1, replyKey = null;
+            for (let i=0; i<4 && sameChat(target,current()); i++) {
+                const latest = await readChat(target);
+                if (hasNewReply(baseline, latest)) {
+                    replyIndex = latest.findIndex((m,i) => i > baseline.length && !m.is_user && !m.is_system && cleanText(m.mes));
+                    const row = latest[replyIndex];
+                    replyKey = [cleanText(row.mes), row.swipe_id ?? 0, row.send_date];
+                    await finish('replied');
+                    state = 'image_timeout';
+                    log('REPLY_SAVED',short);
+                    break;
                 }
-                if (imagePaths(row,location.origin).length) {
-                    state = 'done'; log('IMAGE_SAVED',short); break;
+                await wait(800);
+            }
+            if (replyKey) {
+                const deadline = Date.now() + 120000;
+                while (Date.now() < deadline && sameChat(target,current())) {
+                    const row = (await readChat(target))[replyIndex];
+                    if (!row || JSON.stringify([cleanText(row.mes), row.swipe_id ?? 0, row.send_date]) !== JSON.stringify(replyKey)) {
+                        state = 'unknown'; break;
+                    }
+                    if (imagePaths(row,location.origin).length) {
+                        state = 'done'; log('IMAGE_SAVED',short); break;
+                    }
+                    await wait(2200);
                 }
-                await wait(2200);
             }
         }
     } catch (e) { log(errorCode(e), short, { http:e.http }); }
@@ -528,6 +779,7 @@ function formattedText(message, entry, generation) {
     const result = renderDisplayMessage(entry.raw, message, {
         format: (raw) => formatSnapshotMessage(raw, message, ctx()),
         filterOnly: displayFilter,
+        sanitize: (html) => sanitizeSnapshotHtml(html, ctx()),
     });
     displayCache.set(entry.key, { signature, result });
     if (result.degraded) {
@@ -592,7 +844,16 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         const display = formattedText(message, { key:entry.key, raw:m.mes }, generation);
         const prev = visibleRows.get(entry.key);
         const view = prev ?? { key:entry.key, section:node('article','nvui-remote-message'), title:node('strong'), text:node('div','nvui-remote-message-text'), pictures:new Map() };
-        if (!prev) view.section.append(view.title,view.text);
+        view.messageId = entry.messageId;
+        if (!prev) {
+            view.section.tabIndex = 0;
+            view.section.setAttribute('aria-label', '打开楼层详情');
+            view.section.addEventListener('click', () => openFloorDetail(view.messageId));
+            view.section.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openFloorDetail(view.messageId); }
+            });
+            view.section.append(view.title,view.text);
+        }
         if (view.title.textContent !== name) view.title.textContent = name;
         if (view.displaySignature !== display.signature || view.displayMode !== display.mode) {
             view.text.classList.toggle('nvui-remote-message-text--html', display.mode === 'html');
@@ -695,8 +956,8 @@ async function tick() {
             if (g !== revision || controller.signal.aborted || mode !== 'phone') return;
             if (!data.epoch) throw Error('VERSION_MISMATCH');
             let reset = false;
-            if (((retry && retry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
-                retry = null; log('QUEUE_RESET'); reset = true;
+            if (((retry && retry.epoch !== data.epoch) || (recoveryRetry && recoveryRetry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
+                retry = null; recoveryRetry = null; resetDeleteConfirm(); log('QUEUE_RESET'); reset = true;
             }
             observation = data;
             const nextGeneration = displayGeneration();
