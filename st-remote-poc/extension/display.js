@@ -16,6 +16,38 @@ export function digest(value) {
 }
 
 export const DISPLAY_BLOCKED_TEXT = '这条消息暂时无法安全显示。';
+export const SNAPSHOT_PLACEMENT = Object.freeze({ USER_INPUT: 1, AI_OUTPUT: 2, SLASH_COMMAND: 3 });
+
+/** Mirrors SillyTavern 1.19.0's usable-message depth calculation, using remote rows only. */
+export function snapshotDepthMap(rows) {
+    const total = rows.reduce((count, row) => count + (row && !row.is_system ? 1 : 0), 0);
+    let seen = 0;
+    return rows.map((row) => {
+        if (!row || row.is_system) return null;
+        return total - seen++ - 1;
+    });
+}
+
+/** Message type and depth come from the fetched snapshot, never the phone's stale chat array. */
+export function describeSnapshotMessage(rows, messageId, depths, fallbackName = '角色') {
+    const row = rows[messageId] ?? {};
+    const isUser = row.is_user === true;
+    const isNarrator = row.extra?.type === 'narrator';
+    const placement = isUser ? SNAPSHOT_PLACEMENT.USER_INPUT
+        : isNarrator ? SNAPSHOT_PLACEMENT.SLASH_COMMAND
+            : SNAPSHOT_PLACEMENT.AI_OUTPUT;
+    return {
+        messageId,
+        name: row.name || (isUser ? '你' : fallbackName),
+        isUser,
+        isSystem: row.is_system === true,
+        isNarrator,
+        placement,
+        depth: depths[messageId] ?? null,
+        swipe: row.swipe_id ?? 0,
+        extra: row.extra,
+    };
+}
 
 /**
  * Convert one remote message through SillyTavern's display pipeline.
@@ -53,6 +85,9 @@ export function displaySignature(raw, message, generation) {
         message.name ?? '',
         !!message.isUser,
         !!message.isSystem,
+        message.isNarrator === true,
+        message.placement ?? '',
+        message.depth ?? '',
         message.swipe ?? 0,
         message.messageId,
         generation,

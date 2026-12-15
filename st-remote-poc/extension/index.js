@@ -1,8 +1,9 @@
-import { isGenerating, messageFormatting, sendTextareaMessage } from '/script.js';
+import { isGenerating, sendTextareaMessage } from '/script.js';
 import { hasPendingFileAttachment } from '/scripts/chats.js';
-import { getRegexedString, getRegexScripts, regex_placement } from '/scripts/extensions/regex/engine.js';
+import { getRegexedString, getRegexScripts } from '/scripts/extensions/regex/engine.js';
 import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
-import { digest, displaySignature, renderDisplayMessage } from './display.js';
+import { describeSnapshotMessage, digest, displaySignature, renderDisplayMessage, snapshotDepthMap } from './display.js';
+import { formatSnapshotMessage } from './native-display.js';
 import './ui-kit/nvui-api.js';
 
 const Kit = globalThis.NVUI;
@@ -29,6 +30,7 @@ let logDirty = true, logFrame = 0;
 let historyFill = null, historyFillTimer = 0;
 const pendingPictureObservation = new Set();
 let pictureObserveFrame = 0;
+let displayNeedsDepth = false;
 
 const CODES = {
     queued: '手机请求已入队', claimed: '电脑已认领', replied: '回复已保存',
@@ -468,21 +470,11 @@ function createPicture(path, rowKey, newlySeen, eager) {
     return wrapper;
 }
 
-function regexPlacement(message) {
-    if (message.isUser) return regex_placement.USER_INPUT;
-    if (message.extra?.type === 'narrator') return regex_placement.SLASH_COMMAND;
-    return regex_placement.AI_OUTPUT;
-}
 function displayFilter(raw, message) {
-    const usable = latestSnapshot
-        .map((row, index) => ({ row, index }))
-        .filter(({ row }) => !row.is_system);
-    const position = usable.findIndex(({ index }) => index === message.messageId);
-    const depth = message.messageId >= 0 && position !== -1 ? usable.length - position - 1 : undefined;
-    return getRegexedString(raw, regexPlacement(message), {
+    return getRegexedString(raw, message.placement, {
         characterOverride: message.name,
         isMarkdown: true,
-        depth,
+        depth: message.depth ?? undefined,
     });
 }
 function displayGeneration() {
@@ -500,11 +492,14 @@ function displayGeneration() {
             minDepth: script.minDepth,
             maxDepth: script.maxDepth,
         }));
+        displayNeedsDepth = scripts.some((script) =>
+            !script.disabled && !script.promptOnly &&
+            (script.minDepth !== null && script.minDepth !== undefined && script.minDepth >= -1 ||
+                script.maxDepth !== null && script.maxDepth !== undefined && script.maxDepth >= 0));
         const c = ctx();
         const p = c.powerUserSettings ?? {};
         return digest({
             scripts,
-            chatLength: c.chat?.length ?? 0,
             chatId: c.getCurrentChatId?.() ?? c.chatId ?? '',
             characterId: c.characterId ?? null,
             name1: c.name1 ?? '',
@@ -519,15 +514,19 @@ function displayGeneration() {
             ],
         });
     } catch {
+        displayNeedsDepth = false;
         return 'display-settings-unavailable';
     }
 }
+function depthAwareMessage(message) {
+    return displayNeedsDepth ? message : { ...message, depth: null };
+}
 function formattedText(message, entry, generation) {
-    const signature = displaySignature(entry.raw, message, generation);
+    const signature = displaySignature(entry.raw, depthAwareMessage(message), generation);
     const hit = displayCache.get(entry.key);
     if (hit?.signature === signature) return { signature, ...hit.result };
     const result = renderDisplayMessage(entry.raw, message, {
-        format: messageFormatting,
+        format: (raw) => formatSnapshotMessage(raw, message, ctx()),
         filterOnly: displayFilter,
     });
     displayCache.set(entry.key, { signature, result });
@@ -564,6 +563,7 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
     }
     latestSnapshot = rows;
     const counts = new Map();
+    const depths = snapshotDepthMap(rows);
     const decorated = rows.map((m, index) => {
         // 仅作 DOM 元素复用；不要用这个键决定任务身份或写回聊天。
         const base = JSON.stringify([m.is_user === true,m.send_date ?? null,m.name ?? '',m.send_date ? null : index]);
@@ -586,9 +586,9 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
     const next = new Map();
     for (const entry of decorated.slice(start, end)) {
         const m = entry.row;
-        const name = m.name || (m.is_user ? '你' : '角色');
-        const user = !!m.is_user, system = !!m.is_system;
-        const message = { name, isUser:user, isSystem:system, swipe:m.swipe_id ?? 0, messageId:entry.messageId, extra:m.extra };
+        const message = describeSnapshotMessage(rows, entry.messageId, depths);
+        const name = message.name;
+        const user = message.isUser;
         const display = formattedText(message, { key:entry.key, raw:m.mes }, generation);
         const prev = visibleRows.get(entry.key);
         const view = prev ?? { key:entry.key, section:node('article','nvui-remote-message'), title:node('strong'), text:node('div','nvui-remote-message-text'), pictures:new Map() };
