@@ -99,6 +99,9 @@ test('repository root manifest exposes installable extension entry points', () =
     const extensionDir = path.join(repoRoot, 'st-remote-poc', 'extension');
     const nestedManifest = JSON.parse(readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'));
     assert.equal(rootManifest.version, nestedManifest.version);
+    const runtime = readFileSync(path.join(extensionDir, 'index.js'), 'utf8');
+    assert.ok(runtime.includes(`version: '${rootManifest.version}'`));
+    assert.ok(runtime.includes(`version:'${rootManifest.version}'`));
     assert.equal(rootManifest.display_name, nestedManifest.display_name);
     assert.match(rootManifest.js, /^st-remote-poc\/extension\//);
     assert.match(rootManifest.css, /^st-remote-poc\/extension\//);
