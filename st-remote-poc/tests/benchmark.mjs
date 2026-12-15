@@ -144,7 +144,8 @@ try {
             const x = resources[key];
             x.requests++; x.transferBytes += r.transferSize; x.encodedBytes += r.encodedBodySize; x.decodedBytes += r.decodedBodySize;
         }
-        const long = raw.long.filter((e) => e.start >= raw.start).map((e) => e.duration);
+        const longEntries = raw.long.filter((e) => e.start >= raw.start);
+        const long = longEntries.map((e) => e.duration);
         report.phases[label] = {
             elapsedMs: round(raw.now - raw.start),
             requests: reqs.length,
@@ -154,6 +155,7 @@ try {
             totalTransferBytes: Object.values(networkResources).reduce((a, x) => a + x.transferBytes, 0),
             totalDecodedBytes: Object.values(resources).reduce((a, x) => a + x.decodedBytes, 0),
             longTasks: { count: long.length, totalMs: round(long.reduce((a, b) => a + b, 0)), maxMs: round(Math.max(0, ...long)) },
+            longTaskEntries: longEntries.map((e) => ({ startAfterPhaseMs: round(e.start - raw.start), durationMs: round(e.duration) })),
             frames: summarizeFrames(raw.frames),
             domMutations: raw.mutations,
             cpuProfileTop: summarizeProfile(profile),
@@ -217,6 +219,10 @@ try {
         messages: document.querySelectorAll('.nvui-remote-message').length,
         images: document.querySelectorAll('.nvui-remote-image').length,
         loadedImages: Array.from(document.querySelectorAll('.nvui-remote-image')).filter((i) => i.naturalWidth > 0).length,
+        streamClientHeight: document.querySelector('.nvui-remote-stream')?.clientHeight,
+        streamScrollHeight: document.querySelector('.nvui-remote-stream')?.scrollHeight,
+        panelBodyClientHeight: document.querySelector('.nvui-panel-body')?.clientHeight,
+        chatPaneHeight: document.querySelector('.nvui-remote-chatpane')?.getBoundingClientRect().height,
         leakedSecret: document.body.innerText.includes('隐藏的内部备注') || document.body.innerText.includes('不应显示'),
         logTextHasSecret: document.querySelector('.nvui-remote-logs')?.textContent.includes('隐藏') || false,
     }));

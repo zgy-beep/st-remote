@@ -62,6 +62,9 @@ const imageCount = 36;
 for (let i = 0; i < imageCount; i++) {
     fs.writeFileSync(path.join(imageRoot, `fixture_${String(i).padStart(2, '0')}.png`), makePng(600, 900, i + 1));
 }
+fs.writeFileSync(path.join(imageRoot, 'late_01.png'), makePng(600, 900, 91));
+fs.writeFileSync(path.join(imageRoot, 'old_late_0.png'), makePng(600, 900, 71));
+fs.writeFileSync(path.join(imageRoot, 'old_late_1.png'), makePng(600, 900, 72));
 
 const longParagraph = '风从窗缝里穿过，桌面上的纸页轻轻翻动。她把方才的对话记在页边，停了一瞬，又继续向前走。'.repeat(42);
 const chat = [{ chat_metadata: { fixture: 'st-remote-long-multimage-v1' }, user_name: '测试用户', character_name: '测试角色' }];
@@ -133,7 +136,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/__control/add-image') {
         const row = [...chat].reverse().find((m) => /^late-a\d+$/.test(m.send_date || ''));
         if (!row) { res.statusCode = 404; return res.end(); }
-        const pathName = '/user/images/fixture_00.png';
+        const pathName = '/user/images/late_01.png';
         const tag = `<bbi_image>late image ${row.send_date}</bbi_image>`;
         row.mes += `\n\n${tag}`;
         row.extra = { bbiImage: { 0: { late: [{ status: 'ready', path: pathName, prompt: tag, createdAt: Date.now(), slotSeq: 0 }] } } };
@@ -141,6 +144,24 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, { ok: true });
     }
     if (url.pathname === '/__control/count') return sendJson(res, { count: chat.length, messages: chat.length - 1 });
+    if (url.pathname === '/__control/remove-old-image') {
+        const row = chat.find((m) => m.send_date === 'a60');
+        if (row) delete row.extra;
+        persist();
+        return sendJson(res, { ok: !!row });
+    }
+    if (url.pathname === '/__control/add-old-image') {
+        const row = chat.find((m) => m.send_date === 'a60');
+        if (!row) { res.statusCode = 404; return res.end(); }
+        const tags = row.mes.match(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi) || [];
+        const buckets = {};
+        tags.forEach((tag, slotSeq) => {
+            buckets[`old_late_${slotSeq}`] = [{ status: 'ready', path: `/user/images/old_late_${slotSeq}.png`, prompt: tag, createdAt: Date.now(), slotSeq }];
+        });
+        row.extra = { bbiImage: { 0: buckets } };
+        persist();
+        return sendJson(res, { ok: true, tags: tags.length });
+    }
     if (url.pathname === '/api/chats/get') return sendJson(res, chat);
     if (routes.has(url.pathname)) {
         res.set = (...args) => res.setHeader(...args);

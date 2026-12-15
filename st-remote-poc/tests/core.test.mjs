@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {makeRouter} from '../server/st-remote-poc.mjs';
@@ -142,4 +143,46 @@ test('display cache signature changes with raw content or display settings gener
     assert.notEqual(displaySignature('a',message,'g1'),displaySignature('b',message,'g1'));
     assert.notEqual(displaySignature('a',message,'g1'),displaySignature('a',message,'g2'));
     assert.equal(displaySignature('raw-secret',message,'g1').includes('raw-secret'),false);
+});
+
+test('observe exposes a chat-file version that changes without waiting for expiry', (t) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'st-remote-version-'));
+    t.after(() => rmSync(root, {recursive:true, force:true}));
+    mkdirSync(path.join(root, 'poc'), {recursive:true});
+    const file = path.join(root, 'poc', 'poc.jsonl');
+    writeFileSync(file, '{"chat_metadata":{}}\n{"mes":"one"}\n');
+    const routes = new Map();
+    makeRouter({post:(p,f)=>routes.set(p,f)});
+    function observe() {
+        let data;
+        const res = { set(){}, status(){return this;}, json(value){data=value;return this;} };
+        routes.get('/observe')({
+            user:{profile:{handle:'test'}, directories:{chats:root}},
+            body:{target:{avatar:'poc.png',chat:'poc'}},
+        }, res);
+        return data.chatVersion;
+    }
+    const first = observe();
+    assert.match(first, /^v1:/);
+    assert.equal(observe(), first);
+    writeFileSync(file, '{"chat_metadata":{}}\n{"mes":"one"}\n{"mes":"two"}\n');
+    const second = observe();
+    assert.match(second, /^v1:/);
+    assert.notEqual(second, first);
+});
+
+test('chat version rejects path traversal and absent directories',()=>{
+    const routes = new Map();
+    makeRouter({post:(p,f)=>routes.set(p,f)});
+    function observe(target, directories) {
+        let data;
+        routes.get('/observe')({
+            user:{profile:{handle:'test'}, ...(directories ? {directories} : {})},
+            body:{target},
+        }, { set(){}, status(){return this;}, json(value){data=value;} });
+        return data.chatVersion;
+    }
+    assert.equal(observe({avatar:'poc.png',chat:'poc'}), null);
+    assert.equal(observe({avatar:'../evil.png',chat:'poc'}, {chats:'/tmp/chats'}), null);
+    assert.equal(observe({avatar:'poc.png',chat:'../evil'}, {chats:'/tmp/chats'}), null);
 });

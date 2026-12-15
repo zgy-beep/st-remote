@@ -10,13 +10,25 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const MAX_ROWS = 30;
+const BOTTOM_GAP = 80;
+const FIRST_ROWS = 2;
+const HISTORY_CHUNK = 2;
 const localLog = [];
 const seen = new Set();
+const displayCache = new Map();
+const imageRatios = new Map();
 let mode = 'off', pinned = null, busy = false, sending = false, retry = null;
-let observation = null, snapshotKey = '', latestError = '', revision = 0, tickRunning = false;
+let observation = null, latestError = '', revision = 0, tickRunning = false;
+let refreshRequested = false, tickController = null;
 let visibleRows = new Map();
 let latestSnapshot = [];
-const displayCache = new Map();
+let hasRendered = false, snapshotVersion = null, currentGeneration = '';
+let followingBottom = true, scrollAnchor = null, scrollRaf = 0, settleRaf = 0;
+let logDirty = true, logFrame = 0;
+let historyFill = null, historyFillTimer = 0;
+const pendingPictureObservation = new Set();
+let pictureObserveFrame = 0;
 
 const CODES = {
     queued: '手机请求已入队', claimed: '电脑已认领', replied: '回复已保存',
@@ -38,14 +50,14 @@ const CODES = {
     WORKER_ARMED: '电脑接单模式已开启', REMOTE_OPEN: '手机遥控模式已开启',
     DISARMED: '已停止', WAIT_CONTEXT: '等待打开原测试聊天',
     SEND_START: '电脑调用原生发送入口', REQUEST_RETRY: '请求回执未知，重试会复用原编号',
-    SNAPSHOT_OK: '聊天快照读取成功', NETWORK_TIMEOUT: '网络请求超时',
+    SNAPSHOT_OK: '聊天快照读取成功', NETWORK_TIMEOUT: '网络请求超时', OFFLINE: '手机离线，等待网络恢复', ONLINE: '网络已恢复，正在补齐',
     DISPLAY_FALLBACK: '原生显示转换失败，已按显示过滤结果纯文本降级',
     DISPLAY_BLOCKED: '原生显示过滤失败，已隐藏该楼内容',
 };
 function log(code, job = '', meta = {}) {
     localLog.push({ time: new Date().toISOString(), code, job, ...meta });
     if (localLog.length > 150) localLog.shift();
-    renderLog();
+    scheduleLogRender();
 }
 const once = (key, code, job, meta) => {
     if (!seen.has(key)) { seen.add(key); log(code, job, meta); }
@@ -74,11 +86,13 @@ function errorCode(err) {
     const code = err?.message ?? '';
     return /^[A-Z0-9_]{3,45}$/.test(code) ? code : 'API_UNREACHABLE';
 }
-async function post(url, body) {
+async function post(url, body, signal) {
     try {
+        const timeout = AbortSignal.timeout(8000);
         const r = await fetch(url, {
             method: 'POST', headers: ctx().getRequestHeaders(), body: JSON.stringify(body),
-            cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(8000),
+            cache: 'no-store', credentials: 'same-origin',
+            signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         const json = await r.json().catch(() => null);
         if (!r.ok || !json) {
@@ -87,17 +101,25 @@ async function post(url, body) {
             throw err;
         }
         return json;
-    } catch (e) { if (e.name === 'TimeoutError') throw Error('NETWORK_TIMEOUT'); throw e; }
+    } catch (e) {
+        if (e?.name === 'TimeoutError') throw Error('NETWORK_TIMEOUT');
+        if (e?.name === 'AbortError') { const err = Error('REQUEST_ABORTED'); err.aborted = true; throw err; }
+        throw e;
+    }
 }
-const request = (route, target, extra = {}) => post('/api/plugins/st-remote-poc/' + route, { target, ...extra });
-const readChat = async target => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }));
+const request = (route, target, extra = {}, signal) => post('/api/plugins/st-remote-poc/' + route, { target, ...extra }, signal);
+const readChat = async (target, signal) => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }, signal));
 
 const panel = Kit.createPanel({
     id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.6',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
+    onClose: onPanelClose,
 });
-const launcher = btn('st-remote · 跨设备遥控', () => panel.open());
+const launcher = btn('st-remote · 跨设备遥控', () => {
+    panel.open();
+    setTimeout(() => { scheduleLogRender(); if (mode === 'phone') requestTick(); }, 0);
+});
 launcher.id = 'st-remote-poc-open';
 const dock = document.querySelector('#extensionsMenu') ?? document.querySelector('#extensions_settings2');
 (dock ?? document.body).append(launcher);
@@ -108,6 +130,7 @@ roleBar.append(btn('此页接单（电脑）', () => setRole('worker')),
     btn('此页遥控（手机）', () => setRole('phone'), true), btn('停止', () => setRole('off')));
 const stream = node('div', 'nvui-remote-stream');
 stream.setAttribute('aria-label', '当前聊天的只读预览');
+stream.setAttribute('data-st-remote-stream', '');
 const input = node('textarea', 'nvui-input');
 input.placeholder = '发给电脑酒馆（纯文本）';
 input.setAttribute('aria-label', '发给电脑酒馆');
@@ -120,6 +143,7 @@ panel.addNode('chat', connected);
 panel.addNode('chat', roleBar);
 panel.addNode('chat', stream);
 panel.addNode('chat', composer);
+stream.closest('.nvui-tabpane')?.classList.add('nvui-remote-chatpane');
 const list = node('pre', 'nvui-remote-logs');
 const logBar = node('div', 'nvui-remote-actions');
 const filter = node('select', 'nvui-input');
@@ -129,23 +153,34 @@ for (const [value, label] of [['all', '全部'], ['job', '仅任务'], ['view', 
     option.value = value;
     filter.append(option);
 }
-filter.addEventListener('change', renderLog);
-logBar.append(filter, btn('导出脱敏 JSON', exportLog), btn('清除本页日志', () => { localLog.length = 0; renderLog(); }));
+filter.addEventListener('change', () => { logDirty = true; renderLog(); });
+logBar.append(filter, btn('导出脱敏 JSON', exportLog), btn('清除本页日志', () => { localLog.length = 0; logDirty = true; scheduleLogRender(); }));
 panel.addNode('logs', node('p', '', '任务回执和手机画面分开记录。手机画面不带任务编号，不能仅凭此判断某轮成功；请核对对应楼层和 swipe。日志不记录正文、图片地址、账号名或密钥。'));
 panel.addNode('logs', logBar);
 panel.addNode('logs', list);
+panel.panel.addEventListener('click', (event) => {
+    if (event.target.closest?.('.nvui-tab,.nvui-bottom-nav-item')) setTimeout(scheduleLogRender, 0);
+});
 function diagnostic() {
     const steps = (observation?.jobs ?? []).flatMap(j => j.steps.map(s => ({
         time: new Date(s.time).toISOString(), code: s.state, reason: s.reason, job: j.id.slice(0, 8),
     })));
     return [...localLog, ...steps].sort((a,b) => a.time.localeCompare(b.time));
 }
+function scheduleLogRender() {
+    logDirty = true;
+    if (!panel.dialog.open || panel.activeTab !== 'logs' || logFrame) return;
+    logFrame = requestAnimationFrame(() => { logFrame = 0; renderLog(); });
+}
 function renderLog() {
+    if (!panel.dialog.open || panel.activeTab !== 'logs') { logDirty = true; return; }
     const onlyProblem = new Set(['blocked','unknown','BBI_UNMATCHED','WAIT_CONTEXT','REQUEST_RETRY']);
-    list.textContent = diagnostic().filter(r =>
+    const text = diagnostic().filter(r =>
         filter.value === 'all' || (filter.value === 'job' && r.job) || (filter.value === 'view' && r.scope === 'phone_view') ||
         (filter.value === 'error' && (onlyProblem.has(r.code) || /ERROR|TIMEOUT|UNAVAILABLE|OFFLINE|MISMATCH|UNREACHABLE|BLOCKED|INVALID/.test(r.code))))
         .map(r => `${r.time.slice(11,23)}  ${r.job || (r.scope === 'phone_view' ? '画面未关联' : '--------')}  ${CODES[r.code] || r.code}${r.reason ? ' · '+(CODES[r.reason] || r.reason) : ''}${r.http ? ' · HTTP '+r.http : ''}`).join('\n') || '暂无诊断事件';
+    if (list.textContent !== text) list.textContent = text;
+    logDirty = false;
 }
 function exportLog() {
     const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.6', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
@@ -155,6 +190,9 @@ function exportLog() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
+function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text;
+}
 function update() {
     const same = sameChat(pinned, current());
     composer.hidden = mode !== 'phone';
@@ -162,26 +200,42 @@ function update() {
     const last = observation?.jobs?.at(-1);
     const basis = !same ? '等待打开原测试聊天' : mode === 'worker' ?
         (busy ? '电脑正在执行' : (deskReady(pinned) ? '电脑可接单' : '电脑在线，当前不能接单')) : observation?.ready ? '电脑可接单' : observation?.online ? '电脑在线，当前不能接单' : '等待电脑接单';
-    connected.textContent = mode === 'off' ? '未启用。请先打开已保存的单人测试聊天。' :
-        basis + (last ? ' · ' + (CODES[last.state] ?? last.state) : '') + (latestError ? ' · ' + (CODES[latestError] ?? latestError) : '');
-    submit.disabled = sending || !same || !snapshotKey || (retry === null && (!observation?.ready || ['queued','claimed','replied'].includes(last?.state)));
-    submit.textContent = retry ? '查询／重试原请求' : '发送到电脑';
-    input.readOnly = !!retry;
-    renderLog();
+    setText(connected, mode === 'off' ? '未启用。请先打开已保存的单人测试聊天。' :
+        basis + (last ? ' · ' + (CODES[last.state] ?? last.state) : '') + (latestError ? ' · ' + (CODES[latestError] ?? latestError) : ''));
+    const disabled = sending || !same || !hasRendered || (retry === null && (!observation?.ready || ['queued','claimed','replied'].includes(last?.state)));
+    if (submit.disabled !== disabled) submit.disabled = disabled;
+    setText(submit, retry ? '查询／重试原请求' : '发送到电脑');
+    if (input.readOnly !== !!retry) input.readOnly = !!retry;
+}
+function abortPhoneTick() {
+    refreshRequested = false;
+    tickController?.abort();
+}
+function onPanelClose() {
+    if (mode === 'phone') abortPhoneTick();
+    if (logFrame) { cancelAnimationFrame(logFrame); logFrame = 0; }
 }
 function setRole(next) {
     if (busy || sending || retry) return;
     const target = current();
     if (next !== 'off' && !target) { log('WAIT_CONTEXT'); connected.textContent = '请先打开一个已保存的单人测试聊天。'; return; }
     if (mode === 'worker' && pinned) void request('worker', pinned, { tab, off:true }).catch(() => {});
+    abortPhoneTick();
     revision++;
     pinned = next === 'off' ? null : target;
     mode = next;
-    observation = null; snapshotKey = ''; latestError = ''; visibleRows.clear();
-    latestSnapshot = []; displayCache.clear();
+    observation = null; latestError = '';
+    for (const view of visibleRows.values()) disposeView(view);
+    visibleRows.clear();
+    latestSnapshot = []; hasRendered = false; snapshotVersion = null; currentGeneration = '';
+    displayCache.clear(); imageRatios.clear(); seen.clear();
+    if (historyFillTimer) clearTimeout(historyFillTimer);
+    historyFillTimer = 0; historyFill = null;
     stream.replaceChildren();
+    scrollAnchor = null; followingBottom = true;
     log(next === 'worker' ? 'WORKER_ARMED' : next === 'phone' ? 'REMOTE_OPEN' : 'DISARMED');
     update();
+    if (next !== 'off') requestTick();
 }
 async function submitMessage() {
     if (submit.disabled || mode !== 'phone') return;
@@ -280,41 +334,137 @@ async function runJob(target, job) {
     catch (e) { log(errorCode(e), short, { http:e.http }); }
     finally { clearInterval(lease); busy = false; }
 }
-function createPicture(path, rowKey, newlySeen) {
+
+function isNearBottom() {
+    return stream.scrollHeight - stream.clientHeight - stream.scrollTop < BOTTOM_GAP;
+}
+function captureAnchor() {
+    const frame = stream.getBoundingClientRect();
+    for (const view of visibleRows.values()) {
+        if (!view.section.isConnected) continue;
+        const rect = view.section.getBoundingClientRect();
+        if (rect.bottom > frame.top + 1 && rect.top < frame.bottom - 1) return { key: view.key, offset: rect.top - frame.top };
+    }
+    return null;
+}
+function restoreAnchor(anchor) {
+    if (!anchor) return;
+    const view = visibleRows.get(anchor.key);
+    if (!view?.section.isConnected) return;
+    const frame = stream.getBoundingClientRect();
+    const delta = view.section.getBoundingClientRect().top - frame.top - anchor.offset;
+    if (Math.abs(delta) > 0.5) stream.scrollTop += delta;
+}
+function settleAfterLayout() {
+    if (settleRaf) return;
+    settleRaf = requestAnimationFrame(() => {
+        settleRaf = 0;
+        if (!hasRendered || stream.hidden) return;
+        if (followingBottom) stream.scrollTop = stream.scrollHeight;
+        else if (scrollAnchor) restoreAnchor(scrollAnchor);
+        scrollAnchor = captureAnchor();
+    });
+}
+const pictureObserver = typeof IntersectionObserver === 'function'
+    ? new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            pictureObserver.unobserve(entry.target);
+            entry.target.__stRemoteStart?.();
+        }
+    }, { root: stream, rootMargin: '320px 0px', threshold: 0.01 })
+    : null;
+function flushPictureObservers() {
+    if (!pictureObserver || pictureObserveFrame || !pendingPictureObservation.size) return;
+    pictureObserveFrame = requestAnimationFrame(() => {
+        pictureObserveFrame = 0;
+        const pending = [...pendingPictureObservation];
+        pendingPictureObservation.clear();
+        for (const wrapper of pending) {
+            if (wrapper.isConnected && !wrapper.__stRemoteDisposed) pictureObserver.observe(wrapper);
+        }
+    });
+}
+stream.addEventListener('scroll', () => {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        followingBottom = isNearBottom();
+        scrollAnchor = captureAnchor();
+    });
+}, { passive: true });
+
+function createPicture(path, rowKey, newlySeen, eager) {
     const wrapper = node('div','nvui-remote-picture');
+    const frameEl = node('div','nvui-remote-picture-frame');
+    const knownRatio = imageRatios.get(path);
+    if (knownRatio) wrapper.style.setProperty('--st-remote-ratio', String(knownRatio));
     const img = node('img','nvui-remote-image');
     img.alt = '柏宝绘生成图片';
+    img.loading = eager ? 'eager' : 'lazy';
+    img.decoding = 'async';
+    img.fetchPriority = eager ? 'high' : 'low';
     const hint = node('small','nvui-remote-picture-state');
     hint.setAttribute('role','status');
     const retryButton = btn('重试加载图片',() => { attempt = 0; load(true); });
     retryButton.hidden = true;
-    let attempt = 0;
+    let attempt = 0, disposed = false, retryTimer = null, started = false;
     function load(bust = false) {
+        if (disposed) return;
         retryButton.hidden = true;
         hint.textContent = '图片加载中…';
         const url = new URL(path, location.origin);
         if (bust) url.searchParams.set('stRemoteRetry',String(Date.now()));
         img.src = url.href;
     }
-    img.addEventListener('load',() => {
+    function start() {
+        if (started || disposed) return;
+        started = true;
+        pendingPictureObservation.delete(wrapper);
+        pictureObserver?.unobserve(wrapper);
+        load();
+    }
+    img.addEventListener('load', () => {
+        if (disposed) return;
         hint.textContent = '';
         retryButton.hidden = true;
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            const ratio = Math.max(0.25, Math.min(4, img.naturalWidth / img.naturalHeight));
+            imageRatios.set(path, ratio);
+            if (imageRatios.size > 200) imageRatios.delete(imageRatios.keys().next().value);
+            wrapper.style.setProperty('--st-remote-ratio', String(ratio));
+        }
         if (newlySeen) viewOnce(`img:${rowKey}:${path}`,'IMAGE_VISIBLE');
+        settleAfterLayout();
     });
-    img.addEventListener('error',() => {
+    img.addEventListener('error', () => {
+        if (disposed) return;
         if (attempt < 2) {
             const next = ++attempt;
             hint.textContent = '图片暂未就绪，稍后重试…';
             if (newlySeen) viewOnce(`retry:${rowKey}:${path}:${next}`,'IMAGE_RETRY');
-            setTimeout(() => { if (wrapper.isConnected && attempt === next) load(true); },1500 * next);
+            retryTimer = setTimeout(() => { retryTimer = null; if (wrapper.isConnected && !disposed && attempt === next) load(true); },1500 * next);
             return;
         }
         hint.textContent = '图片暂时无法加载，回复仍可查看。';
         retryButton.hidden = false;
         log('IMAGE_ERROR','',{ scope:'phone_view' });
     });
-    wrapper.append(img,hint,retryButton);
-    load();
+    wrapper.dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        wrapper.__stRemoteDisposed = true;
+        pendingPictureObservation.delete(wrapper);
+        pictureObserver?.unobserve(wrapper);
+        if (retryTimer) clearTimeout(retryTimer);
+        img.removeAttribute('src');
+    };
+    wrapper.__stRemoteStart = start;
+    frameEl.append(img);
+    wrapper.append(frameEl,hint,retryButton);
+    if (eager) start();
+    else if (pictureObserver) pendingPictureObservation.add(wrapper);
+    else start();
     return wrapper;
 }
 
@@ -359,6 +509,7 @@ function displayGeneration() {
             characterId: c.characterId ?? null,
             name1: c.name1 ?? '',
             name2: c.name2 ?? '',
+            regexEnabled: !(c.extensionSettings?.disabledExtensions ?? []).includes('regex'),
             settings: [
                 p.auto_fix_generated_markdown,
                 p.encode_tags,
@@ -374,7 +525,7 @@ function displayGeneration() {
 function formattedText(message, entry, generation) {
     const signature = displaySignature(entry.raw, message, generation);
     const hit = displayCache.get(entry.key);
-    if (hit?.signature === signature) return hit.result;
+    if (hit?.signature === signature) return { signature, ...hit.result };
     const result = renderDisplayMessage(entry.raw, message, {
         format: messageFormatting,
         filterOnly: displayFilter,
@@ -384,75 +535,134 @@ function formattedText(message, entry, generation) {
         const code = result.blocked ? 'DISPLAY_BLOCKED' : 'DISPLAY_FALLBACK';
         once(`display:${generation}:${entry.key}:${code}`, code, '', { scope: 'phone_view' });
     }
-    return result;
+    return { signature, ...result };
+}
+function disposeView(view) {
+    for (const picture of view.pictures.values()) picture.dispose?.();
+    view.pictures.clear();
 }
 
-function showRows(rows) {
+function runHistoryFill() {
+    historyFillTimer = 0;
+    const state = historyFill;
+    if (!state || state.revision !== revision || mode !== 'phone') return;
+    const chunkStart = Math.max(state.defaultStart, state.nextStart - HISTORY_CHUNK);
+    const chunkEnd = state.nextStart;
+    state.nextStart = chunkStart;
+    showRows(state.rows, state.generation, { fill: true, start: chunkStart, end: chunkEnd });
+    if (state.nextStart > state.defaultStart) {
+        historyFillTimer = setTimeout(runHistoryFill, 0);
+    } else {
+        historyFill = null;
+    }
+}
+function showRows(rows, generation = displayGeneration(), options = {}) {
+    if (!options.fill && historyFillTimer) {
+        clearTimeout(historyFillTimer);
+        historyFillTimer = 0;
+        historyFill = null;
+    }
     latestSnapshot = rows;
     const counts = new Map();
-    const offset = Math.max(0, rows.length - 30);
-    const generation = displayGeneration();
-    const normalized = rows.slice(offset).map((m,i) => {
+    const decorated = rows.map((m, index) => {
         // 仅作 DOM 元素复用；不要用这个键决定任务身份或写回聊天。
-        const base = JSON.stringify([m.is_user === true,m.send_date ?? null,m.name ?? '',m.send_date ? null : i]);
+        const base = JSON.stringify([m.is_user === true,m.send_date ?? null,m.name ?? '',m.send_date ? null : index]);
         const occurrence = counts.get(base) ?? 0;
         counts.set(base, occurrence+1);
-        return { key:`${base}:${occurrence}`, name:m.name || (m.is_user ? '你' : '角色'), user:!!m.is_user,
-            system:!!m.is_system, raw:m.mes, messageId:offset+i,
-            paths:imagePaths(m,location.origin), imageMeta:!!m.extra?.bbiImage };
+        return { row:m, messageId:index, key:`${base}:${occurrence}` };
     });
-    const rendered = normalized.map(entry => {
-        const message = { name: entry.name, isUser: entry.user, isSystem: entry.system,
-            swipe: rows[entry.messageId]?.swipe_id ?? 0, messageId: entry.messageId, extra: rows[entry.messageId]?.extra };
-        return { ...entry, display: formattedText(message, entry, generation) };
-    });
-    const version = digest(rendered.map(({ key, name, display, paths, imageMeta }) => [key, name, display.mode, display.html ?? display.text, paths, imageMeta]));
-    if (version === snapshotKey) return;
-    const initial = !snapshotKey;
-    const bottom = initial || stream.scrollHeight - stream.clientHeight - stream.scrollTop < 80;
-    const next = new Map();
-    for (const m of rendered) {
-        const prev = visibleRows.get(m.key);
-        const view = prev ?? { section:node('article','nvui-remote-message'), title:node('strong'), text:node('div','nvui-remote-message-text'), pictures:new Map() };
-        if (!prev) view.section.append(view.title,view.text);
-        else view.text.className = view.text.className.replace(/\bnvui-remote-message-text--[a-z]+\b/g, '').trim();
-        if (view.title.textContent !== m.name) view.title.textContent = m.name;
-        const signature = displaySignature(m.raw, { name:m.name, isUser:m.user, isSystem:m.system,
-            swipe:rows[m.messageId]?.swipe_id ?? 0, messageId:m.messageId }, generation);
-        if (view.displaySignature !== signature || view.displayMode !== m.display.mode) {
-            view.text.classList.add(`nvui-remote-message-text--${m.display.mode}`);
-            if (m.display.mode === 'html') view.text.innerHTML = m.display.html;
-            else view.text.textContent = m.display.text;
-            view.displaySignature = signature;
-            view.displayMode = m.display.mode;
-            if (!initial && !m.user && (m.display.html || m.display.text) && prev) {
-                viewOnce(`t:${m.key}`,'TEXT_VISIBLE');
-            }
-        }
-        if (!initial && m.imageMeta && !m.paths.length) viewOnce(`x:${m.key}`,'BBI_UNMATCHED');
-        const nextPaths = new Set(m.paths);
-        for (const [path,el] of view.pictures) if (!nextPaths.has(path)) { el.remove(); view.pictures.delete(path); }
-        let cursor = view.text.nextElementSibling;
-        for (const path of m.paths) {
-            let pic = view.pictures.get(path);
-            if (!pic) { pic = createPicture(path,m.key,!initial); view.pictures.set(path,pic); }
-            if (pic !== cursor) view.section.insertBefore(pic,cursor);
-            cursor = pic.nextElementSibling;
-        }
-        next.set(m.key,view);
+    const initial = !hasRendered;
+    const nearBottom = initial || (options.fill ? followingBottom : isNearBottom());
+    const anchor = !nearBottom ? captureAnchor() : null;
+    const defaultStart = Math.max(0, rows.length - MAX_ROWS);
+    const progressive = initial && !options.fill && rows.length > FIRST_ROWS;
+    let start = options.start ?? (progressive ? rows.length - FIRST_ROWS : defaultStart);
+    if (!initial && !options.fill && !nearBottom) {
+        const oldFirst = visibleRows.keys().next().value;
+        const preserved = oldFirst ? decorated.findIndex((item) => item.key === oldFirst) : -1;
+        if (preserved >= 0) start = Math.min(defaultStart, preserved);
     }
-    for (const [key,view] of visibleRows) if (!next.has(key)) view.section.remove();
+    const end = options.fill ? Math.min(rows.length, options.end ?? rows.length) : rows.length;
+    const next = new Map();
+    for (const entry of decorated.slice(start, end)) {
+        const m = entry.row;
+        const name = m.name || (m.is_user ? '你' : '角色');
+        const user = !!m.is_user, system = !!m.is_system;
+        const message = { name, isUser:user, isSystem:system, swipe:m.swipe_id ?? 0, messageId:entry.messageId, extra:m.extra };
+        const display = formattedText(message, { key:entry.key, raw:m.mes }, generation);
+        const prev = visibleRows.get(entry.key);
+        const view = prev ?? { key:entry.key, section:node('article','nvui-remote-message'), title:node('strong'), text:node('div','nvui-remote-message-text'), pictures:new Map() };
+        if (!prev) view.section.append(view.title,view.text);
+        if (view.title.textContent !== name) view.title.textContent = name;
+        if (view.displaySignature !== display.signature || view.displayMode !== display.mode) {
+            view.text.classList.toggle('nvui-remote-message-text--html', display.mode === 'html');
+            view.text.classList.toggle('nvui-remote-message-text--text', display.mode === 'text');
+            if (display.mode === 'html') view.text.innerHTML = display.html;
+            else view.text.textContent = display.text;
+            view.displaySignature = display.signature;
+            view.displayMode = display.mode;
+            if (!initial && !options.fill && !user && (display.html || display.text)) viewOnce(`t:${entry.key}`,'TEXT_VISIBLE');
+        }
+        const imageSignature = digest([m.mes, m.swipe_id ?? 0, m.extra?.bbiImage ?? null]);
+        const imageMeta = !!m.extra?.bbiImage;
+        if (view.imageSignature !== imageSignature) {
+            const paths = imagePaths(m, location.origin);
+            if (!initial && !options.fill && imageMeta && !paths.length) viewOnce(`x:${entry.key}`,'BBI_UNMATCHED');
+            const nextPaths = new Set(paths);
+            for (const [path,pic] of view.pictures) {
+                if (!nextPaths.has(path)) { pic.dispose?.(); pic.remove(); view.pictures.delete(path); }
+            }
+            let cursor = view.text.nextElementSibling;
+            for (const path of paths) {
+                let pic = view.pictures.get(path);
+                if (!pic) {
+                    const eager = !options.fill && (initial ? entry.messageId >= rows.length - 2 : nearBottom);
+                    pic = createPicture(path, entry.key, !initial && !options.fill, eager);
+                    view.pictures.set(path, pic);
+                }
+                if (pic !== cursor) view.section.insertBefore(pic,cursor);
+                cursor = pic.nextElementSibling;
+            }
+            view.imageSignature = imageSignature;
+        }
+        next.set(entry.key, view);
+    }
+    if (options.fill) {
+        const ordered = new Map();
+        for (const item of decorated.slice(start)) {
+            const view = next.get(item.key) ?? visibleRows.get(item.key);
+            if (view) ordered.set(item.key, view);
+        }
+        next.clear();
+        for (const [key, view] of ordered) next.set(key, view);
+    }
+    for (const [key,view] of visibleRows) {
+        if (!next.has(key)) { disposeView(view); view.section.remove(); }
+    }
     let cursor = stream.firstElementChild;
     for (const view of next.values()) {
         if (view.section !== cursor) stream.insertBefore(view.section,cursor);
         cursor = view.section.nextElementSibling;
     }
-    if (bottom) stream.scrollTop = stream.scrollHeight;
-    if (initial) log('SNAPSHOT_OK');
     visibleRows = next;
-    snapshotKey = version;
+    hasRendered = true;
+    if (nearBottom) {
+        stream.scrollTop = stream.scrollHeight;
+        followingBottom = true;
+    } else {
+        followingBottom = false;
+        restoreAnchor(anchor);
+    }
+    scrollAnchor = captureAnchor();
+    if (initial) log('SNAPSHOT_OK');
     for (const key of displayCache.keys()) if (!next.has(key)) displayCache.delete(key);
+    if (progressive && start > defaultStart) {
+        historyFill = { rows, generation, defaultStart, nextStart: start, revision };
+        historyFillTimer = setTimeout(runHistoryFill, 0);
+    }
+    flushPictureObservers();
 }
+
 async function tick() {
     if (tickRunning || mode === 'off') return;
     if (!sameChat(pinned, current())) {
@@ -460,30 +670,87 @@ async function tick() {
         update();
         return;
     }
-    if (mode === 'phone' && !panel.dialog.open) return;
+    if (mode === 'phone') {
+        if (document.hidden || !panel.dialog.open) return;
+        if (navigator.onLine === false) {
+            if (latestError !== 'OFFLINE') {
+                latestError = 'OFFLINE';
+                log('OFFLINE','',{ scope:'phone_view' });
+                update();
+            }
+            return;
+        }
+    }
     tickRunning = true;
     const g = revision, target = pinned;
+    const controller = new AbortController();
+    tickController = controller;
     try {
         if (mode === 'worker') {
             const { job } = await request('worker', target, { tab, take:deskReady(target) });
             if (job) await runJob(target, job);
             if (g === revision) observation = await request('observe', target);
         } else {
-            const [data, snapshot] = await Promise.all([request('observe', target), readChat(target)]);
-            if (g !== revision || !sameChat(target,current())) return;
+            const data = await request('observe', target, {}, controller.signal);
+            if (g !== revision || controller.signal.aborted || mode !== 'phone') return;
             if (!data.epoch) throw Error('VERSION_MISMATCH');
+            let reset = false;
             if (((retry && retry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
-                retry = null; log('QUEUE_RESET');
-                observation = data; showRows(snapshot); latestError = 'QUEUE_RESET'; return;
+                retry = null; log('QUEUE_RESET'); reset = true;
             }
-            observation = data; showRows(snapshot);
+            observation = data;
+            const nextGeneration = displayGeneration();
+            const needSnapshot = !hasRendered || !data.chatVersion || data.chatVersion !== snapshotVersion;
+            const needReformat = nextGeneration !== currentGeneration;
+            if (needSnapshot) {
+                const snapshot = await readChat(target, controller.signal);
+                if (g !== revision || controller.signal.aborted || mode !== 'phone') return;
+                snapshotVersion = data.chatVersion ?? null;
+                showRows(snapshot, nextGeneration);
+                currentGeneration = nextGeneration;
+            } else if (needReformat) {
+                showRows(latestSnapshot, nextGeneration);
+                currentGeneration = nextGeneration;
+            }
+            if (reset) { latestError = 'QUEUE_RESET'; return; }
         }
         if (g === revision && latestError !== 'QUEUE_RESET') latestError = '';
     } catch (e) {
+        if (e?.aborted || controller.signal.aborted) return;
         const code = errorCode(e);
         if (g === revision && latestError !== code) { latestError = code; log(code,'',{ http:e.http }); }
-    } finally { tickRunning = false; update(); }
+    } finally {
+        if (tickController === controller) tickController = null;
+        tickRunning = false;
+        update();
+        if (refreshRequested) {
+            refreshRequested = false;
+            setTimeout(() => void tick(), 0);
+        }
+    }
+}
+function requestTick() {
+    if (tickRunning) { refreshRequested = true; return; }
+    void tick();
 }
 update();
 setInterval(() => void tick(), 2200);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) void tick(); });
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        if (mode === 'phone') abortPhoneTick();
+        return;
+    }
+    if (mode === 'phone') requestTick();
+});
+window.addEventListener('offline', () => {
+    if (mode !== 'phone') return;
+    abortPhoneTick();
+    if (latestError !== 'OFFLINE') { latestError = 'OFFLINE'; log('OFFLINE','',{ scope:'phone_view' }); }
+    update();
+});
+window.addEventListener('online', () => {
+    if (mode !== 'phone') return;
+    if (['OFFLINE','API_UNREACHABLE','NETWORK_TIMEOUT'].includes(latestError)) latestError = '';
+    log('ONLINE','',{ scope:'phone_view' });
+    requestTick();
+});

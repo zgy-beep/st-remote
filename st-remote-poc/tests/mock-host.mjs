@@ -1,10 +1,17 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {makeRouter} from '../server/st-remote-poc.mjs';
 const routes = new Map();
 makeRouter({post:(p,cb)=>routes.set('/api/plugins/st-remote-poc'+p,cb)});
 const initial = {mes:'测试开场',name:'测试角色',is_user:false,send_date:'start'};
 const chat=[initial];
+const chatsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'st-remote-mock-'));
+fs.mkdirSync(path.join(chatsRoot, 'poc'), {recursive:true});
+const chatFile = path.join(chatsRoot, 'poc', '测试.jsonl');
+const persist = () => fs.writeFileSync(chatFile, [{chat_metadata:{}},...chat].map(row=>JSON.stringify(row)).join('\n')+'\n');
+persist();
 const html=`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/ext/style.css"></head>
 <body><div id="extensions_settings2"></div><textarea id="send_textarea"></textarea><script type="module">
 import {getChat} from '/script.js';
@@ -46,12 +53,13 @@ http.createServer(async (req,res)=>{
    if(body.mode!=='pc'){res.statusCode=400;return json({error:'WRONG_HOST'});}
    const n=++sends;
    chat.push({is_user:true,name:'你',mes:body.value,send_date:'u'+n});
-   chat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
-   setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};},1300);
+    chat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
+    persist();
+    setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist();},1300);
    return json({ok:true});
   }
   res.status=(n)=>{res.statusCode=n;return res;};res.set=(...x)=>res.setHeader(...x);res.json=json;
-  return routes.get(url.pathname)({user:{profile:{handle:'tester'}},body},res);
+  return routes.get(url.pathname)({user:{profile:{handle:'tester'},directories:{chats:chatsRoot}},body},res);
  }
  if(url.pathname==='/api/chats/get')return json([{chat_metadata:{}},...chat]);
  if(url.pathname==='/test/count')return json({sends});
