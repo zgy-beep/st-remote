@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {makeRouter} from '../server/st-remote-poc.mjs';
 import {parseSnapshot,sameChat,hasNewReply,imagePaths} from '../extension/model.js';
+import {renderDisplayMessage,displaySignature,DISPLAY_BLOCKED_TEXT} from '../extension/display.js';
 
 function fixture() {
     const routes = new Map();
@@ -103,4 +104,42 @@ test('repository root manifest exposes installable extension entry points', () =
     assert.ok(existsSync(path.join(repoRoot, rootManifest.js)));
     assert.ok(existsSync(path.join(repoRoot, rootManifest.css)));
     assert.ok(existsSync(path.join(extensionDir, 'model.js')));
+});
+
+test('display uses the supplied native formatter and falls back without exposing raw html',()=>{
+    const message={name:'角色',isSystem:false,isUser:false,messageId:3};
+    let formattedRaw='';
+    const native=renderDisplayMessage('正文<secret>x</secret>',message,{
+        format:(raw,name,isSystem,isUser,messageId,overrides,isReasoning)=>{
+            formattedRaw=`${raw}|${name}|${isSystem}|${isUser}|${messageId}|${JSON.stringify(overrides)}|${isReasoning}`;
+            return '<p><strong>正文</strong></p>';
+        },
+        filterOnly:()=>{throw new Error('unused');},
+    });
+    assert.equal(native.mode,'html');
+    assert.equal(native.html,'<p><strong>正文</strong></p>');
+    assert.equal(formattedRaw,'正文<secret>x</secret>|角色|false|false|3|{}|false');
+
+    const filtered=renderDisplayMessage('正文<secret>x</secret>',message,{
+        format:()=>{throw new Error('formatter failed');},
+        filterOnly:()=> '正文  可见',
+    });
+    assert.deepEqual(filtered,{mode:'text',text:'正文  可见',degraded:true,blocked:false});
+
+    const blocked=renderDisplayMessage('正文<secret>x</secret>',message,{
+        format:()=>{throw new Error('formatter failed');},
+        filterOnly:()=>{throw new Error('filter failed');},
+    });
+    assert.equal(blocked.mode,'text');
+    assert.equal(blocked.text,DISPLAY_BLOCKED_TEXT);
+    assert.equal(blocked.blocked,true);
+    assert.ok(!blocked.text.includes('<secret>'));
+});
+
+test('display cache signature changes with raw content or display settings generation',()=>{
+    const message={name:'角色',isUser:false,isSystem:false,swipe:0,messageId:1};
+    assert.equal(displaySignature('a',message,'g1'),displaySignature('a',message,'g1'));
+    assert.notEqual(displaySignature('a',message,'g1'),displaySignature('b',message,'g1'));
+    assert.notEqual(displaySignature('a',message,'g1'),displaySignature('a',message,'g2'));
+    assert.equal(displaySignature('raw-secret',message,'g1').includes('raw-secret'),false);
 });

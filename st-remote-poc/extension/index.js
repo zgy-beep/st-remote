@@ -1,6 +1,8 @@
-import { isGenerating, sendTextareaMessage } from '/script.js';
+import { isGenerating, messageFormatting, sendTextareaMessage } from '/script.js';
 import { hasPendingFileAttachment } from '/scripts/chats.js';
+import { getRegexedString, getRegexScripts, regex_placement } from '/scripts/extensions/regex/engine.js';
 import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
+import { digest, displaySignature, renderDisplayMessage } from './display.js';
 import './ui-kit/nvui-api.js';
 
 const Kit = globalThis.NVUI;
@@ -13,6 +15,8 @@ const seen = new Set();
 let mode = 'off', pinned = null, busy = false, sending = false, retry = null;
 let observation = null, snapshotKey = '', latestError = '', revision = 0, tickRunning = false;
 let visibleRows = new Map();
+let latestSnapshot = [];
+const displayCache = new Map();
 
 const CODES = {
     queued: '手机请求已入队', claimed: '电脑已认领', replied: '回复已保存',
@@ -35,6 +39,8 @@ const CODES = {
     DISARMED: '已停止', WAIT_CONTEXT: '等待打开原测试聊天',
     SEND_START: '电脑调用原生发送入口', REQUEST_RETRY: '请求回执未知，重试会复用原编号',
     SNAPSHOT_OK: '聊天快照读取成功', NETWORK_TIMEOUT: '网络请求超时',
+    DISPLAY_FALLBACK: '原生显示转换失败，已按显示过滤结果纯文本降级',
+    DISPLAY_BLOCKED: '原生显示过滤失败，已隐藏该楼内容',
 };
 function log(code, job = '', meta = {}) {
     localLog.push({ time: new Date().toISOString(), code, job, ...meta });
@@ -87,7 +93,7 @@ const request = (route, target, extra = {}) => post('/api/plugins/st-remote-poc/
 const readChat = async target => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.5',
+    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.6',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
 });
@@ -142,7 +148,7 @@ function renderLog() {
         .map(r => `${r.time.slice(11,23)}  ${r.job || (r.scope === 'phone_view' ? '画面未关联' : '--------')}  ${CODES[r.code] || r.code}${r.reason ? ' · '+(CODES[r.reason] || r.reason) : ''}${r.http ? ' · HTTP '+r.http : ''}`).join('\n') || '暂无诊断事件';
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.5', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.6', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-log.json';
@@ -172,6 +178,7 @@ function setRole(next) {
     pinned = next === 'off' ? null : target;
     mode = next;
     observation = null; snapshotKey = ''; latestError = ''; visibleRows.clear();
+    latestSnapshot = []; displayCache.clear();
     stream.replaceChildren();
     log(next === 'worker' ? 'WORKER_ARMED' : next === 'phone' ? 'REMOTE_OPEN' : 'DISARMED');
     update();
@@ -311,29 +318,116 @@ function createPicture(path, rowKey, newlySeen) {
     return wrapper;
 }
 
+function regexPlacement(message) {
+    if (message.isUser) return regex_placement.USER_INPUT;
+    if (message.extra?.type === 'narrator') return regex_placement.SLASH_COMMAND;
+    return regex_placement.AI_OUTPUT;
+}
+function displayFilter(raw, message) {
+    const usable = latestSnapshot
+        .map((row, index) => ({ row, index }))
+        .filter(({ row }) => !row.is_system);
+    const position = usable.findIndex(({ index }) => index === message.messageId);
+    const depth = message.messageId >= 0 && position !== -1 ? usable.length - position - 1 : undefined;
+    return getRegexedString(raw, regexPlacement(message), {
+        characterOverride: message.name,
+        isMarkdown: true,
+        depth,
+    });
+}
+function displayGeneration() {
+    try {
+        const scripts = getRegexScripts({ allowedOnly: true }).map((script) => ({
+            id: script.id,
+            findRegex: script.findRegex,
+            replaceString: script.replaceString,
+            trimStrings: script.trimStrings,
+            placement: script.placement,
+            disabled: script.disabled,
+            markdownOnly: script.markdownOnly,
+            promptOnly: script.promptOnly,
+            substituteRegex: script.substituteRegex,
+            minDepth: script.minDepth,
+            maxDepth: script.maxDepth,
+        }));
+        const c = ctx();
+        const p = c.powerUserSettings ?? {};
+        return digest({
+            scripts,
+            chatLength: c.chat?.length ?? 0,
+            chatId: c.getCurrentChatId?.() ?? c.chatId ?? '',
+            characterId: c.characterId ?? null,
+            name1: c.name1 ?? '',
+            name2: c.name2 ?? '',
+            settings: [
+                p.auto_fix_generated_markdown,
+                p.encode_tags,
+                p.allow_name2_display,
+                p.user_prompt_bias,
+                p.show_user_prompt_bias,
+            ],
+        });
+    } catch {
+        return 'display-settings-unavailable';
+    }
+}
+function formattedText(message, entry, generation) {
+    const signature = displaySignature(entry.raw, message, generation);
+    const hit = displayCache.get(entry.key);
+    if (hit?.signature === signature) return hit.result;
+    const result = renderDisplayMessage(entry.raw, message, {
+        format: messageFormatting,
+        filterOnly: displayFilter,
+    });
+    displayCache.set(entry.key, { signature, result });
+    if (result.degraded) {
+        const code = result.blocked ? 'DISPLAY_BLOCKED' : 'DISPLAY_FALLBACK';
+        once(`display:${generation}:${entry.key}:${code}`, code, '', { scope: 'phone_view' });
+    }
+    return result;
+}
+
 function showRows(rows) {
+    latestSnapshot = rows;
     const counts = new Map();
-    const normalized = rows.slice(-30).map((m,i) => {
+    const offset = Math.max(0, rows.length - 30);
+    const generation = displayGeneration();
+    const normalized = rows.slice(offset).map((m,i) => {
         // 仅作 DOM 元素复用；不要用这个键决定任务身份或写回聊天。
         const base = JSON.stringify([m.is_user === true,m.send_date ?? null,m.name ?? '',m.send_date ? null : i]);
         const occurrence = counts.get(base) ?? 0;
         counts.set(base, occurrence+1);
         return { key:`${base}:${occurrence}`, name:m.name || (m.is_user ? '你' : '角色'), user:!!m.is_user,
-            text:cleanText(m.mes), paths:imagePaths(m,location.origin), imageMeta:!!m.extra?.bbiImage };
+            system:!!m.is_system, raw:m.mes, messageId:offset+i,
+            paths:imagePaths(m,location.origin), imageMeta:!!m.extra?.bbiImage };
     });
-    const version = JSON.stringify(normalized);
+    const rendered = normalized.map(entry => {
+        const message = { name: entry.name, isUser: entry.user, isSystem: entry.system,
+            swipe: rows[entry.messageId]?.swipe_id ?? 0, messageId: entry.messageId, extra: rows[entry.messageId]?.extra };
+        return { ...entry, display: formattedText(message, entry, generation) };
+    });
+    const version = digest(rendered.map(({ key, name, display, paths, imageMeta }) => [key, name, display.mode, display.html ?? display.text, paths, imageMeta]));
     if (version === snapshotKey) return;
     const initial = !snapshotKey;
     const bottom = initial || stream.scrollHeight - stream.clientHeight - stream.scrollTop < 80;
     const next = new Map();
-    for (const m of normalized) {
+    for (const m of rendered) {
         const prev = visibleRows.get(m.key);
-        const view = prev ?? { section:node('article','nvui-remote-message'), title:node('strong'), text:node('p'), pictures:new Map() };
+        const view = prev ?? { section:node('article','nvui-remote-message'), title:node('strong'), text:node('div','nvui-remote-message-text'), pictures:new Map() };
         if (!prev) view.section.append(view.title,view.text);
+        else view.text.className = view.text.className.replace(/\bnvui-remote-message-text--[a-z]+\b/g, '').trim();
         if (view.title.textContent !== m.name) view.title.textContent = m.name;
-        if (view.text.textContent !== m.text) {
-            if (!initial && !m.user && m.text) viewOnce(`t:${m.key}`,'TEXT_VISIBLE');
-            view.text.textContent = m.text;
+        const signature = displaySignature(m.raw, { name:m.name, isUser:m.user, isSystem:m.system,
+            swipe:rows[m.messageId]?.swipe_id ?? 0, messageId:m.messageId }, generation);
+        if (view.displaySignature !== signature || view.displayMode !== m.display.mode) {
+            view.text.classList.add(`nvui-remote-message-text--${m.display.mode}`);
+            if (m.display.mode === 'html') view.text.innerHTML = m.display.html;
+            else view.text.textContent = m.display.text;
+            view.displaySignature = signature;
+            view.displayMode = m.display.mode;
+            if (!initial && !m.user && (m.display.html || m.display.text) && prev) {
+                viewOnce(`t:${m.key}`,'TEXT_VISIBLE');
+            }
         }
         if (!initial && m.imageMeta && !m.paths.length) viewOnce(`x:${m.key}`,'BBI_UNMATCHED');
         const nextPaths = new Set(m.paths);
@@ -357,6 +451,7 @@ function showRows(rows) {
     if (initial) log('SNAPSHOT_OK');
     visibleRows = next;
     snapshotKey = version;
+    for (const key of displayCache.keys()) if (!next.has(key)) displayCache.delete(key);
 }
 async function tick() {
     if (tickRunning || mode === 'off') return;
