@@ -34,3 +34,8 @@ dialog.nvui-remote-detail::backdrop {background:rgba(0,0,0,.45);}
 .nvui-remote-detail-text {flex:1 1 auto;min-block-size:0;overflow:auto;padding:var(--nvui-space-3);border:1px solid var(--nvui-glass-line);border-radius:var(--nvui-radius);}
 .nvui-remote-detail-editor {inline-size:100%;min-block-size:35dvh;resize:vertical;}
 .nvui-remote-detail .nvui-btn[hidden] {display:none;}
+.nvui-remote-notice {margin-block-end:var(--nvui-space-2);padding:var(--nvui-space-2) var(--nvui-space-3);border:1px solid var(--nvui-accent);border-radius:var(--nvui-radius-sm);background:color-mix(in srgb,var(--nvui-accent) 12%,transparent);color:var(--nvui-text);overflow-wrap:anywhere;}
+.nvui-remote-notice[hidden] {display:none;}
+.nvui-remote-notice[data-kind="success"] {border-color:#2e9d68;background:rgba(46,157,104,.14);}
+.nvui-remote-notice[data-kind="error"] {border-color:#d05f58;background:rgba(208,95,88,.16);}
+.nvui-remote-detail-notice {flex:0 0 auto;}

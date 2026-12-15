@@ -137,7 +137,9 @@ export function makeRouter(router, now = Date.now) {
             image_timeout: 'IMAGE_NOT_OBSERVED',
         };
         if (!transitions[job.state]?.includes(body.state)) return res.status(409).json({ error: 'INVALID_RESULT' });
-        mark(job, body.state, reasons[body.state], t);
+        const customReason = ['blocked', 'unknown'].includes(body.state) &&
+            typeof body.reason === 'string' && /^[A-Z0-9_]{3,45}$/.test(body.reason);
+        mark(job, body.state, customReason ? body.reason : reasons[body.state], t);
         return res.json(safe(job));
     }));
     return router;

@@ -122,7 +122,8 @@ try {
         await detailDialog.getByRole('button', { name: '保存到电脑', exact: true }).click();
         await detailDialog.waitFor({ state: 'hidden', timeout: 5000 });
         try {
-            await phone.waitForFunction(() => document.querySelector('.nvui-remote-stream')?.innerText.includes('编辑后的回复 3'), null, { timeout: 12000 });
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-stream')?.innerText.includes('编辑后的回复 3'), null, { timeout: 12000 });
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-notice')?.textContent.includes('电脑已保存楼层编辑'), null, { timeout: 6000 });
         } catch (error) {
             console.error('EDIT DEBUG', await phone.evaluate(() => ({
                 state: document.querySelector('.nvui-remote-state')?.textContent,
@@ -140,6 +141,7 @@ try {
         await detailDialog.getByRole('button', { name: '再点一次确认删除此楼', exact: true }).click();
         await detailDialog.waitFor({ state: 'hidden', timeout: 5000 });
         await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.innerText.includes('编辑后的回复 3'), null, { timeout: 12000 });
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-notice')?.textContent.includes('电脑已删除'), null, { timeout: 6000 });
         detailCounts = await (await fetch(`${base}/test/count`)).json();
         assert.deepEqual({ edits: detailCounts.edits, deletes: detailCounts.deletes }, { edits: 1, deletes: 1 });
 
@@ -148,6 +150,7 @@ try {
         await phone.waitForFunction(() => !document.querySelector('.nvui-remote-recovery button')?.disabled, null, { timeout: 8000 });
         await rollButton.click();
         await phone.waitForFunction(() => Array.from(document.querySelectorAll('.nvui-remote-message')).some((row) => row.textContent.includes('重 Roll 回复 1') && row.querySelector('img')?.naturalWidth > 0), null, { timeout: 20000 });
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-notice')?.textContent.includes('电脑已完成重 Roll'), null, { timeout: 6000 });
         let counts = await (await fetch(`${base}/test/count`)).json();
         assert.deepEqual({ sends: counts.sends, rolls: counts.rolls, deletes: counts.deletes, edits: counts.edits }, { sends: 4, rolls: 1, deletes: 1, edits: 1 });
         await pc.evaluate(() => window.__mockRefresh());
@@ -168,6 +171,7 @@ try {
             })), await (await fetch(`${base}/test/count`)).json());
             throw error;
         }
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-notice')?.textContent.includes('电脑已删除'), null, { timeout: 6000 });
         counts = await (await fetch(`${base}/test/count`)).json();
         assert.deepEqual({ sends: counts.sends, rolls: counts.rolls, deletes: counts.deletes, edits: counts.edits }, { sends: 4, rolls: 1, deletes: 2, edits: 1 });
 
