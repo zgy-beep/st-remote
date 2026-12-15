@@ -87,7 +87,7 @@ const request = (route, target, extra = {}) => post('/api/plugins/st-remote-poc/
 const readChat = async target => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.4',
+    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.5',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
 });
@@ -142,7 +142,7 @@ function renderLog() {
         .map(r => `${r.time.slice(11,23)}  ${r.job || (r.scope === 'phone_view' ? '画面未关联' : '--------')}  ${CODES[r.code] || r.code}${r.reason ? ' · '+(CODES[r.reason] || r.reason) : ''}${r.http ? ' · HTTP '+r.http : ''}`).join('\n') || '暂无诊断事件';
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.4', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.5', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-log.json';

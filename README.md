@@ -2,7 +2,7 @@
 
 **在手机上发消息，让电脑上的 SillyTavern（酒馆）回复、由柏宝绘生图。手机不用刷新，就能在同一聊天的遥控面板先看回复，再看图片。**
 
-当前版本：**v0.1.4（预览版）**。模拟双端测试已覆盖发送、回复、配图显示；真实手机、电脑和柏宝绘联动仍待实机验收。
+当前版本：**v0.1.5（预览版）**。模拟双端测试已覆盖发送、回复、配图显示；真实手机、电脑和柏宝绘联动仍待实机验收。
 
 ## 准备
 
@@ -12,13 +12,21 @@
 
 ## 安装
 
-两部分都装在 **SillyTavern 服务器**，不用在手机另装插件：
+两部分都装在 **SillyTavern 服务器**，不用在手机另装插件。前端扩展和服务端插件都要装。
+
+### 1. 前端扩展
+
+**酒馆内安装（推荐）：**在酒馆的「扩展 → 安装扩展」填入 `https://github.com/zgy-beep/st-remote`（或组织仓库 URL）。仓库根目录已有 `manifest.json`，安装后会克隆到 `data/<账号目录>/extensions/st-remote/`。私有仓库需要酒馆运行用户有 GitHub 读取权限；没有权限时用下面的手动安装。
+
+**手动安装：**将 `st-remote-poc/extension/` 整个目录复制到 `data/<账号目录>/extensions/st-remote-poc/`，或 `public/scripts/extensions/third-party/st-remote-poc/`（二选一）；目录内应直接包含 `manifest.json`。两种方式只装一种，不要重复安装。
+
+### 2. 服务端插件
 
 1. 将 `st-remote-poc/server/st-remote-poc.mjs` 放入酒馆根目录的 `plugins/`。
-2. 将 `st-remote-poc/extension/` 整个目录复制到 `data/<账号目录>/extensions/`，命名为 `st-remote-poc`。也可装到 `public/scripts/extensions/third-party/st-remote-poc/`，二选一。目录内应直接包含 `manifest.json`。
-3. 确认酒馆的 `config.yaml` 中已启用 `enableServerPlugins: true`，然后重启酒馆。两端重新打开酒馆，扩展菜单里找到 **st-remote · 跨设备遥控**。
+2. 确认酒馆的 `config.yaml` 中已启用 `enableServerPlugins: true`，然后重启酒馆。
+3. 两端重新打开酒馆，扩展菜单里找到 **st-remote · 跨设备遥控**。
 
-**从 0.1.x 升级：**直接覆盖原有服务端文件和前端扩展，再重启酒馆并重新打开两端页面。不要额外安装一份名为 `st-remote` 的扩展。安装路径和内部插件 ID 保持不变。
+**从 0.1.x 升级：**酒馆内安装的扩展在扩展管理里更新；手动安装的直接覆盖原有前端目录。服务端文件也一并覆盖，再重启酒馆并重新打开两端页面。不要额外安装一份名为 `st-remote-poc` 的重复扩展。安装路径和内部插件 ID 保持不变。
 
 ## 使用
 

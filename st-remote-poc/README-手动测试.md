@@ -1,4 +1,4 @@
-# st-remote v0.1.4 · 实机测试指南
+# st-remote v0.1.5 · 实机测试指南
 
 一般安装和使用先看[项目首页](../README.md)。本页用于实机验收；当前是预览版。目标：手机通过插件里的「遥控」发消息，电脑上的酒馆走原生发送，电脑上的柏宝绘配图；手机在同一聊天的遥控面板里无刷新显示回复和图。该面板是当前聊天的**只读预览**，不是原生聊天消息列表的替换，也不要求逐字同步。不改 SillyTavern、不改柏宝绘、不在手机启动模型或 ComfyUI。
 
@@ -9,7 +9,7 @@
 ## 安装（两部分都放在 SillyTavern 服务器）
 
 1. 把 `server/st-remote-poc.mjs` 放入 SillyTavern 根目录的 `plugins/`。确认测试实例的 `config.yaml` 已有 `enableServerPlugins: true`，必要时修改后重启酒馆。
-2. 把整个 `extension/` 目录复制并命名为 `st-remote-poc`。放到 `data/<账号目录>/extensions/st-remote-poc/`；测试实例也可用 `public/scripts/extensions/third-party/st-remote-poc/`。二选一，不要重复安装；`manifest.json` 必须位于这个目录直接下面。确认酒馆 UI 扩展开启。
+2. 前端扩展二选一：在酒馆「扩展 → 安装扩展」填入仓库 URL `https://github.com/zgy-beep/st-remote`（根目录的 `manifest.json` 会指向扩展文件），或把整个 `extension/` 目录复制并命名为 `st-remote-poc` 放到 `data/<账号目录>/extensions/st-remote-poc/`；测试实例也可用 `public/scripts/extensions/third-party/st-remote-poc/`。不要重复安装；手动安装时 `manifest.json` 必须位于这个目录直接下面。确认酒馆 UI 扩展开启。
 3. **安装后**两端各重新打开同一酒馆站点、同账号同一测试聊天（验收开始后不要再刷新）。扩展菜单里找「st-remote · 跨设备遥控」。如果是空白新聊天，先在电脑做正常一轮并保存，保证有已存在的聊天文件。用代码包附带的 UI Kit v3.1.1，不需要 CDN，也不需要手机安装浏览器扩展。
 
 ## 手动测试

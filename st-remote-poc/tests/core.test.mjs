@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {makeRouter} from '../server/st-remote-poc.mjs';
 import {parseSnapshot,sameChat,hasNewReply,imagePaths} from '../extension/model.js';
 
@@ -85,4 +88,19 @@ test('new queue epoch rejects retry; heartbeat may report online without accepti
     assert.equal(call('enqueue',{epoch:'previous',requestId,text:'test'}).data.error,'QUEUE_RESET');
     assert.equal(call('observe').data.jobs.length,0);
     assert.equal(call('enqueue',{requestId,text:'test'}).data.state,'queued');
+});
+
+
+test('repository root manifest exposes installable extension entry points', () => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const rootManifest = JSON.parse(readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8'));
+    const extensionDir = path.join(repoRoot, 'st-remote-poc', 'extension');
+    const nestedManifest = JSON.parse(readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'));
+    assert.equal(rootManifest.version, nestedManifest.version);
+    assert.equal(rootManifest.display_name, nestedManifest.display_name);
+    assert.match(rootManifest.js, /^st-remote-poc\/extension\//);
+    assert.match(rootManifest.css, /^st-remote-poc\/extension\//);
+    assert.ok(existsSync(path.join(repoRoot, rootManifest.js)));
+    assert.ok(existsSync(path.join(repoRoot, rootManifest.css)));
+    assert.ok(existsSync(path.join(extensionDir, 'model.js')));
 });
