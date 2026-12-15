@@ -2,6 +2,8 @@
 
 本记录区分**自动/模拟证据**与**真实手机实机验收**。本轮没有实体手机、真实模型或 ComfyUI，因此真实手机上的滚动手感、触摸合成、弱网和柏宝绘整链生成仍由独立验收确认；不把桌面 Chrome 触屏模拟写成实机通过。
 
+交付 PR：[zgy-team/st-remote#2](https://github.com/zgy-team/st-remote/pull/2)（保持 OPEN、未合并，等待独立验收）。
+
 ## 环境与固定 fixture
 
 - 基线：`a1a720a`（v0.1.5），工作分支 `fix/mobile-render-scroll-v0.1.6`。
@@ -58,3 +60,11 @@
 - UI Kit v3.1.1 未发现需要单独提 issue 的缺陷；嵌套滚动来自本插件同时在面板 body 与预览区启用滚动，已用插件样式限定为单滚动区，未修改随包 UI Kit。
 
 本 PR 不合并，等待上述独立验收。
+
+## 提交
+
+- `5bea02593c559bdb9aa615b420417595f8968a74` — test: add long-chat multi-image scroll benchmark
+- `b0477dbdc5d278790802e05e5529048ef36bf51e` — fix: render remote replies through native display pipeline
+- `2ec7abd09c61944938e77c705ec0be182a7e33a8` — perf: avoid full chat reloads and lighten remote scrolling
+- `fc4e50e20113e91a51bf5967e3de22e3320e0cec` — test: cover native display and remote lifecycle regressions
+- `600dc48dde07338fb19cda5cb8e141905412c181` — chore(release): prepare st-remote v0.1.6
