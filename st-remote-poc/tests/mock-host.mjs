@@ -20,11 +20,10 @@ window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png'}],characterId
 await import('/ext/index.js');
 </script></body></html>`;
 const formatter=String.raw`
+export const substituteParams=(value)=>value;
+export const systemUserName='SillyTavern System';
 function escapeDisplay(value){return String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
-export function messageFormatting(mes){
-    const cleaned=String(mes).replace(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi,'');
-    return '<p>'+escapeDisplay(cleaned.trim()).replace(/\n/g,'<br>')+'</p>';
-}
+export const converter={makeHtml(mes){return '<p>'+escapeDisplay(String(mes).trim()).replace(/\n/g,'<br>')+'</p>';}};
 `;
 const code=formatter+`
 export const getChat=async()=> (await (await fetch('/api/chats/get',{method:'POST'})).json()).slice(1);
@@ -43,6 +42,7 @@ export async function sendTextareaMessage() {
 `;
 const tag='<bbi_image>sample</bbi_image>';
 let sends=0, imageGets=0;
+const mockEngine=String.raw`export const regex_placement={USER_INPUT:1,AI_OUTPUT:2,SLASH_COMMAND:3}; export function getRegexedString(s){return String(s).replace(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi,'');} export function getRegexScripts(){return [];}`;
 http.createServer(async (req,res)=>{
  const url=new URL(req.url,'http://localhost');
  const json=(x)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(x));};
@@ -65,8 +65,12 @@ http.createServer(async (req,res)=>{
  if(url.pathname==='/test/count')return json({sends});
  if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}
  if(url.pathname==='/script.js'){res.setHeader('Content-Type','text/javascript');return res.end(code);}
- if(url.pathname==='/scripts/chats.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const hasPendingFileAttachment=()=>false;');}
- if(url.pathname==='/scripts/extensions/regex/engine.js'){res.setHeader('Content-Type','text/javascript');return res.end("export const regex_placement={USER_INPUT:1,AI_OUTPUT:2,SLASH_COMMAND:3}; export function getRegexedString(s){return s;} export function getRegexScripts(){return [];}");}
+ if(url.pathname==='/lib.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const DOMPurify={sanitize:(s)=>s};');}
+ if(url.pathname==='/scripts/chats.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const hasPendingFileAttachment=()=>false; export const encodeStyleTags=(s)=>s; export const decodeStyleTags=(s)=>s;');}
+ if(url.pathname==='/scripts/slash-commands.js'){res.setHeader('Content-Type','text/javascript');return res.end("export const COMMENT_NAME_DEFAULT='Note';");}
+ if(url.pathname==='/scripts/power-user.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const fixMarkdown=(s)=>s;');}
+ if(url.pathname==='/scripts/utils.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const canUseNegativeLookbehind=()=>true; export const escapeHtml=(s)=>String(s); export const escapeRegex=(s)=>String(s);');}
+ if(url.pathname==='/scripts/extensions/regex/engine.js'){res.setHeader('Content-Type','text/javascript');return res.end(mockEngine);}
  if(url.pathname==='/user/images/sample.png'){if(++imageGets===1){res.statusCode=404;return res.end();}res.setHeader('Content-Type','image/png');return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGZoAAAAASUVORK5CYII=','base64'));}
  if(url.pathname.startsWith('/ext/') && /^\/(?:ext)\/(?:[\w.-]+\/)*[\w.-]+$/.test(url.pathname) && !url.pathname.includes('..')){
   const p='extension/'+url.pathname.slice(5);

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {makeRouter} from '../server/st-remote-poc.mjs';
 import {parseSnapshot,sameChat,hasNewReply,imagePaths} from '../extension/model.js';
-import {renderDisplayMessage,displaySignature,DISPLAY_BLOCKED_TEXT} from '../extension/display.js';
+import {renderDisplayMessage,displaySignature,DISPLAY_BLOCKED_TEXT,snapshotDepthMap,describeSnapshotMessage,SNAPSHOT_PLACEMENT} from '../extension/display.js';
 
 function fixture() {
     const routes = new Map();
@@ -146,6 +146,42 @@ test('display cache signature changes with raw content or display settings gener
     assert.notEqual(displaySignature('a',message,'g1'),displaySignature('b',message,'g1'));
     assert.notEqual(displaySignature('a',message,'g1'),displaySignature('a',message,'g2'));
     assert.equal(displaySignature('raw-secret',message,'g1').includes('raw-secret'),false);
+});
+
+test('snapshot message type/depth drive display metadata and cache signatures',()=>{
+    const rows=[
+        {name:'你',is_user:true,mes:'u'},
+        {name:'角色',is_user:false,mes:'old',swipe_id:0,extra:{}},
+        {name:'系统',is_system:true,mes:'s'},
+        {name:'角色',is_user:false,mes:'旁白',extra:{type:'narrator'}},
+        {name:'角色',is_user:false,mes:'latest',extra:{}},
+    ];
+    const depths=snapshotDepthMap(rows);
+    assert.deepEqual(depths,[3,2,null,1,0]);
+    assert.deepEqual(describeSnapshotMessage(rows,0,depths),{
+        messageId:0,name:'你',isUser:true,isSystem:false,isNarrator:false,
+        placement:SNAPSHOT_PLACEMENT.USER_INPUT,depth:3,swipe:0,extra:undefined,
+    });
+    const narrator=describeSnapshotMessage(rows,3,depths);
+    assert.equal(narrator.placement,SNAPSHOT_PLACEMENT.SLASH_COMMAND);
+    assert.equal(narrator.isNarrator,true);
+    assert.equal(narrator.depth,1);
+    const before=describeSnapshotMessage(rows,1,depths);
+    const beforeSig=displaySignature(rows[1].mes,before,'g1');
+    const appended=[
+        ...rows,
+        {name:'你',is_user:true,mes:'new-u'},
+        {name:'角色',is_user:false,mes:'new-a',extra:{}},
+    ];
+    const after=describeSnapshotMessage(appended,1,snapshotDepthMap(appended));
+    assert.equal(after.depth,4);
+    assert.notEqual(displaySignature(appended[1].mes,after,'g1'),beforeSig);
+    const typeChanged=describeSnapshotMessage([
+        ...rows.slice(0,1),
+        {...rows[1],extra:{type:'narrator'}},
+        ...rows.slice(2),
+    ],1,depths);
+    assert.notEqual(displaySignature(rows[1].mes,typeChanged,'g1'),beforeSig);
 });
 
 test('observe exposes a chat-file version that changes without waiting for expiry', (t) => {

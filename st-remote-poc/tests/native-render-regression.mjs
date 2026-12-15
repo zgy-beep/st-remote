@@ -30,12 +30,16 @@ fs.writeFileSync(path.join(user, 'user', 'images', 'native_old.png'), png);
 
 const currentTag = '<bbi_image>native current prompt</bbi_image>';
 const oldTag = '<bbi_image>native old prompt</bbi_image>';
+const depthToken = 'DEPTH_GATE_TOKEN';
+const narratorToken = 'NARRATOR_TYPE_TOKEN';
+const chatFilePath = path.join(user, 'chats', '角色', `${chatName}.jsonl`);
+const persistChat = () => fs.writeFileSync(chatFilePath, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
 const rows = [
     { chat_metadata: { fixture: 'st-remote-native-render-v1' }, user_name: '测试用户', character_name: '测试角色' },
     { name: '测试用户', is_user: true, mes: '普通用户文本', send_date: 'native-u1' },
     {
         name: '测试角色', is_user: false, swipe_id: 0, send_date: 'native-a1',
-        mes: `正常正文第一段。\n\n**Markdown 加粗有效**\n\nGLOBAL_SECRET_SHOULD_HIDE\n\nCHARACTER_SECRET_SHOULD_HIDE\n\n${currentTag}`,
+        mes: `正常正文第一段。\n\n**Markdown 加粗有效**\n\nGLOBAL_SECRET_SHOULD_HIDE\n\nCHARACTER_SECRET_SHOULD_HIDE\n\n${depthToken}\n\n${currentTag}`,
         extra: { bbiImage: { 0: { current: [{ status: 'ready', path: '/user/images/native_current.png', prompt: currentTag, createdAt: 1, slotSeq: 0 }] } } },
     },
     {
@@ -47,13 +51,14 @@ const rows = [
         } },
     },
 ];
-fs.writeFileSync(path.join(user, 'chats', '角色', `${chatName}.jsonl`), rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+persistChat();
 
 const browser = await chromium.launch({ executablePath: chromePath, headless: true, args: ['--no-sandbox'] });
 try {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     const page = await context.newPage();
     const errors = [];
+    let chatVersion = 'native-v1';
     page.on('pageerror', (error) => errors.push(String(error)));
     await page.route('**/scripts/extensions/third-party/st-remote-poc/**', async (route) => {
         const pathname = new URL(route.request().url()).pathname;
@@ -65,7 +70,7 @@ try {
     });
     await page.route('**/api/plugins/st-remote-poc/observe', (route) => route.fulfill({
         status: 200, contentType: 'application/json',
-        body: JSON.stringify({ epoch: 'a'.repeat(32), online: true, ready: true, jobs: [], chatVersion: 'native-v1' }),
+        body: JSON.stringify({ epoch: 'a'.repeat(32), online: true, ready: true, jobs: [], chatVersion }),
     }));
 
     await page.goto(`${url}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -100,6 +105,8 @@ try {
             { ...base, id: 'fixture-global', scriptName: 'Fixture global display-only', findRegex: '/GLOBAL_SECRET_SHOULD_HIDE/g', replaceString: '[全局显示生效]' },
             // Exact shape of Baobaohui's managed display script.
             { ...base, id: 'bbi-image-tag-slot', scriptName: '柏宝绘 · 生图标签占位', findRegex: '/<bbi_image>[\\s\\S]+?<\\/bbi_image>/gi', replaceString: '<div data-bbi-slot=""></div>' },
+            { ...base, id: 'fixture-depth', scriptName: 'Fixture depth 5 display-only', findRegex: '/DEPTH_GATE_TOKEN/g', replaceString: '[深度5显示生效]', minDepth: 5, maxDepth: 5 },
+            { ...base, id: 'fixture-narrator', scriptName: 'Fixture narrator type display-only', findRegex: '/NARRATOR_TYPE_TOKEN/g', replaceString: '[旁白类型显示生效]', placement: [3] },
         ];
         settings.character_allowed_regex = [avatar];
         const character = c.characters[c.characterId];
@@ -110,7 +117,7 @@ try {
         ];
         return { scripts: settings.regex.length, allowed: settings.character_allowed_regex.slice() };
     }, { avatar: selected.avatar });
-    assert.equal(configured.scripts, 2);
+    assert.equal(configured.scripts, 4);
 
     const beforeRaw = await page.evaluate(() => window.SillyTavern.getContext().chat.map((row) => row.mes));
     await page.addStyleTag({ url: `${url}/scripts/extensions/third-party/st-remote-poc/style.css` });
@@ -142,6 +149,8 @@ try {
     assert.equal(initial.strong, 'Markdown 加粗有效');
     assert.match(initial.text, /\[全局显示生效\]/);
     assert.match(initial.text, /\[角色显示生效\]/);
+    assert.match(initial.text, /DEPTH_GATE_TOKEN/);
+    assert.ok(!initial.text.includes('[深度5显示生效]'));
     assert.ok(!initial.text.includes('GLOBAL_SECRET_SHOULD_HIDE'));
     assert.ok(!initial.text.includes('CHARACTER_SECRET_SHOULD_HIDE'));
     assert.ok(!initial.html.includes('native current prompt'));
@@ -151,6 +160,19 @@ try {
     assert.deepEqual(initial.firstImages.map((src) => new URL(src).pathname), ['/user/images/native_current.png']);
     assert.deepEqual(initial.secondImages.map((src) => new URL(src).pathname), ['/user/images/native_current.png']);
     assert.deepEqual(initial.raw, beforeRaw, 'display conversion must not write raw chat rows');
+    const parity = await page.evaluate(() => {
+        const c = window.SillyTavern.getContext();
+        const panelRows = Array.from(document.querySelectorAll('.nvui-remote-message'));
+        return [1, 2].map((index) => {
+            const row = c.chat[index];
+            return {
+                index,
+                native: c.messageFormatting(row.mes, row.name, !!row.is_system, !!row.is_user, index, {}, false).trim(),
+                remote: panelRows[index].querySelector('.nvui-remote-message-text').innerHTML.trim(),
+            };
+        });
+    });
+    for (const item of parity) assert.equal(item.remote, item.native, `initial snapshot pipeline differs from native messageFormatting for row ${item.index}`);
 
     await page.evaluate(() => {
         const c = window.SillyTavern.getContext();
@@ -164,13 +186,69 @@ try {
     assert.ok(!updated.text.includes('[全局显示生效]'));
     assert.deepEqual(updated.raw, beforeRaw);
 
+    const phoneBefore = await page.evaluate(() => {
+        window.__phoneDocumentMarker = crypto.randomUUID();
+        const c = window.SillyTavern.getContext();
+        return {
+            marker: window.__phoneDocumentMarker,
+            chatLength: c.chat.length,
+            lastSendDate: c.chat.at(-1)?.send_date,
+            raw: c.chat.map((row) => row.mes),
+        };
+    });
+    // Simulates the computer saving two new turns while the phone page stays untouched.
+    rows.push(
+        { name: '测试用户', is_user: true, mes: '电脑新增用户楼层', send_date: 'native-u3' },
+        { name: '测试角色', is_user: false, mes: '电脑新增助手楼层', send_date: 'native-a3' },
+        { name: '测试角色', is_user: false, mes: `新旁白 ${narratorToken}`, send_date: 'native-a4', extra: { type: 'narrator' } },
+        { name: '测试角色', is_user: false, mes: '电脑最后助手楼层', send_date: 'native-a5' },
+    );
+    persistChat();
+    chatVersion = 'native-v2';
+    await page.waitForFunction(() => {
+        const text = document.querySelector('.nvui-remote-stream')?.innerText || '';
+        return text.includes('电脑最后助手楼层') && text.includes('[深度5显示生效]') && text.includes('[旁白类型显示生效]');
+    }, null, { timeout: 10000 });
+    const afterAppend = await page.evaluate(({ depthToken, narratorToken }) => {
+        const stream = document.querySelector('.nvui-remote-stream');
+        const rows = Array.from(document.querySelectorAll('.nvui-remote-message'));
+        const oldRow = rows.find((row) => row.textContent.includes('正常正文第一段'));
+        const narratorRow = rows.find((row) => row.textContent.includes('新旁白'));
+        const c = window.SillyTavern.getContext();
+        return {
+            marker: window.__phoneDocumentMarker,
+            phoneChatLength: c.chat.length,
+            phoneLastSendDate: c.chat.at(-1)?.send_date,
+            phoneRaw: c.chat.map((row) => row.mes),
+            panelRows: rows.length,
+            oldRowText: oldRow?.innerText || '',
+            narratorRowText: narratorRow?.innerText || '',
+            streamText: stream.innerText,
+            streamHtml: stream.innerHTML,
+            depthTokenVisible: stream.innerText.includes(depthToken),
+            narratorTokenVisible: stream.innerText.includes(narratorToken),
+        };
+    }, { depthToken, narratorToken });
+    assert.equal(afterAppend.marker, phoneBefore.marker, 'phone document must not reload');
+    assert.equal(afterAppend.phoneChatLength, 3, 'phone SillyTavern chat stays stale');
+    assert.equal(afterAppend.phoneLastSendDate, 'native-a2');
+    assert.deepEqual(afterAppend.phoneRaw, phoneBefore.raw);
+    assert.equal(afterAppend.panelRows, 7);
+    assert.match(afterAppend.oldRowText, /\[深度5显示生效\]/);
+    assert.match(afterAppend.narratorRowText, /\[旁白类型显示生效\]/);
+    assert.equal(afterAppend.depthTokenVisible, false);
+    assert.equal(afterAppend.narratorTokenVisible, false);
+    assert.ok(!afterAppend.streamHtml.includes('<bbi_image'));
+    const fileText = fs.readFileSync(chatFilePath, 'utf8');
+    assert.ok(fileText.includes(depthToken) && fileText.includes(narratorToken), 'remote raw chat stays unchanged');
+
     await page.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).click();
     const logText = await page.locator('.nvui-remote-logs').innerText();
-    for (const forbidden of ['GLOBAL_SECRET_SHOULD_HIDE', 'CHARACTER_SECRET_SHOULD_HIDE', 'native current prompt', 'native old prompt', '正常正文第一段']) {
+    for (const forbidden of ['GLOBAL_SECRET_SHOULD_HIDE', 'CHARACTER_SECRET_SHOULD_HIDE', 'native current prompt', 'native old prompt', '正常正文第一段', depthToken, narratorToken]) {
         assert.ok(!logText.includes(forbidden), `log leaked ${forbidden}`);
     }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ ok: true, selected, markdownStrong: initial.strong, firstImages: initial.firstImages, secondImages: initial.secondImages, cacheInvalidated: true, errors }, null, 2));
+    console.log(JSON.stringify({ ok: true, selected, markdownStrong: initial.strong, firstImages: initial.firstImages, secondImages: initial.secondImages, cacheInvalidated: true, phoneStayedStale: afterAppend.phoneChatLength, remoteRowsAfterAppend: afterAppend.panelRows, depthRecomputed: true, narratorTypeFromSnapshot: true, errors }, null, 2));
 } finally {
     await browser.close();
 }

@@ -93,25 +93,33 @@ persist();
 
 const routes = new Map();
 makeRouter({ post: (p, cb) => routes.set('/api/plugins/st-remote-poc' + p, cb) });
-const stubScript = `
+const stubScript = String.raw`
 export const getChat=async()=> (await (await fetch('/api/chats/get',{method:'POST'})).json()).slice(1);
 let busy=false;
 export const isGenerating=()=>busy;
 export async function sendTextareaMessage() {}
+export const substituteParams=(s)=>s;
+export const systemUserName='SillyTavern System';
 function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
-export function messageFormatting(mes,ch_name,isSystem,isUser,messageId){
- const cleaned=String(mes).replace(/<bbi_image\\b[^>]*>[\\s\\S]*?<\\/bbi_image\\s*>/gi,'').replace(/<secret_note\\b[^>]*>[\\s\\S]*?<\\/secret_note\\s*>/gi,'');
- const paras=cleaned.split(/\\n{2,}/).map(p=>{
-  let x=esc(p).replace(/^##\\s+(.+)$/m,'<h2>$1</h2>').replace(/\\*\\*(.+?)\\*\\*/g,'<strong>$1</strong>').replace(/^- (.+)$/gm,'<li>$1</li>');
-  return x.includes('<h2>')||x.includes('<li>')?x:'<p>'+x.replace(/\\n/g,'<br>')+'</p>';
+export const converter={makeHtml(mes){
+ const paras=String(mes).split(/\n{2,}/).map(p=>{
+  let x=esc(p).replace(/^##\s+(.+)$/m,'<h2>$1</h2>').replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>').replace(/^- (.+)$/gm,'<li>$1</li>');
+  return x.includes('<h2>')||x.includes('<li>')?x:'<p>'+x.replace(/\n/g,'<br>')+'</p>';
  });
  return paras.join('');
-}
+}};
 `;
-const stubEngine = `
+const stubEngine = String.raw`
 export const regex_placement={USER_INPUT:1,AI_OUTPUT:2,SLASH_COMMAND:3};
-export function getRegexedString(s){return s;}
+export function getRegexedString(s){
+ return String(s).replace(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi,'').replace(/<secret_note\b[^>]*>[\s\S]*?<\/secret_note\s*>/gi,'');
+}
 export function getRegexScripts(){return [];}
+`;
+const utilStub = String.raw`
+export const canUseNegativeLookbehind=()=>true;
+export const escapeHtml=(s)=>String(s);
+export const escapeRegex=(s)=>String(s);
 `;
 
 function sendJson(res, value) {
@@ -181,7 +189,11 @@ window.SillyTavern={getContext:()=>({characters:[{avatar:'perf.png'}],characterI
 await import('/ext/index.js');</script></body></html>`);
     }
     if (url.pathname === '/script.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end(stubScript); }
-    if (url.pathname === '/scripts/chats.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end('export const hasPendingFileAttachment=()=>false;'); }
+    if (url.pathname === '/lib.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end('export const DOMPurify={sanitize:(s)=>s};'); }
+    if (url.pathname === '/scripts/chats.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end('export const hasPendingFileAttachment=()=>false; export const encodeStyleTags=(s)=>s; export const decodeStyleTags=(s)=>s;'); }
+    if (url.pathname === '/scripts/slash-commands.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end("export const COMMENT_NAME_DEFAULT='Note';"); }
+    if (url.pathname === '/scripts/power-user.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end('export const fixMarkdown=(s)=>s;'); }
+    if (url.pathname === '/scripts/utils.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end(utilStub); }
     if (url.pathname === '/scripts/extensions/regex/engine.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end(stubEngine); }
     if (url.pathname.startsWith('/user/images/') && /^[a-z0-9_-]+\.png$/.test(path.basename(url.pathname))) {
         const file = path.join(imageRoot, path.basename(url.pathname));

@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-15T04:30:50.732Z",
+  "capturedAt": "2026-12-15T05:16:50.770Z",
   "fixture": "st-remote-long-multimage-v1",
   "environment": {
     "browser": "Google Chrome (headless via Playwright)",
@@ -10,7 +10,7 @@
   },
   "phases": {
     "open": {
-      "elapsedMs": 1041.2,
+      "elapsedMs": 1089.3,
       "requests": 4,
       "requestsByEndpoint": {
         "observe": 1,
@@ -55,22 +55,22 @@
       "totalDecodedBytes": 3620900,
       "longTasks": {
         "count": 1,
-        "totalMs": 59,
-        "maxMs": 59
+        "totalMs": 68,
+        "maxMs": 68
       },
       "longTaskEntries": [
         {
-          "startAfterPhaseMs": 365.4,
-          "durationMs": 59
+          "startAfterPhaseMs": 368.9,
+          "durationMs": 68
         }
       ],
       "frames": {
-        "count": 44,
-        "p50ms": 18.1,
-        "p95ms": 34.4,
-        "maxMs": 212.5,
-        "over25ms": 4,
-        "over50ms": 2
+        "count": 46,
+        "p50ms": 16.7,
+        "p95ms": 50.2,
+        "maxMs": 233.4,
+        "over25ms": 5,
+        "over50ms": 3
       },
       "domMutations": {
         "childList": 32,
@@ -81,56 +81,56 @@
       "cpuProfileTop": [
         {
           "name": "(idle) @ (native):0",
-          "selfMs": 507.94
+          "selfMs": 455.31
         },
         {
           "name": "(program) @ (native):0",
-          "selfMs": 318.46
+          "selfMs": 364.69
         },
         {
           "name": "showRows @ http://127.0.0.1:18977/ext/index.js:558",
-          "selfMs": 134.33
+          "selfMs": 150.89
+        },
+        {
+          "name": "(anonymous) @ http://127.0.0.1:18977/ext/index.js:567",
+          "selfMs": 7.87
+        },
+        {
+          "name": "formatSnapshotMessage @ http://127.0.0.1:18977/ext/native-display.js:12",
+          "selfMs": 6.29
+        },
+        {
+          "name": "createPicture @ http://127.0.0.1:18977/ext/index.js:399",
+          "selfMs": 4.94
+        },
+        {
+          "name": "(anonymous) @ (native):1",
+          "selfMs": 4.72
+        },
+        {
+          "name": "tick @ http://127.0.0.1:18977/ext/index.js:666",
+          "selfMs": 4.68
         },
         {
           "name": "digest @ http://127.0.0.1:18977/ext/display.js:4",
-          "selfMs": 6.19
+          "selfMs": 4.67
         },
         {
-          "name": "imagePaths @ http://127.0.0.1:18977/ext/model.js:8",
-          "selfMs": 4.88
+          "name": "post @ http://127.0.0.1:18977/ext/index.js:91",
+          "selfMs": 4.66
         },
         {
-          "name": "(anonymous) @ (native):0",
-          "selfMs": 4.63
+          "name": "getRegexedString @ http://127.0.0.1:18977/scripts/extensions/regex/engine.js:3",
+          "selfMs": 4.64
         },
         {
-          "name": "append @ (native):0",
-          "selfMs": 4.61
-        },
-        {
-          "name": "messageFormatting @ http://127.0.0.1:18977/script.js:7",
-          "selfMs": 3.12
-        },
-        {
-          "name": "InjectedScript @ (native):7020",
-          "selfMs": 3.11
-        },
-        {
-          "name": "getBoundingClientRect @ (native):0",
-          "selfMs": 3.09
-        },
-        {
-          "name": "fetch @ (native):0",
-          "selfMs": 3.08
-        },
-        {
-          "name": "setTimeout @ (native):0",
-          "selfMs": 1.69
+          "name": "elementsFromPoint @ (native):0",
+          "selfMs": 3.28
         }
       ]
     },
     "idlePolling": {
-      "elapsedMs": 9062.8,
+      "elapsedMs": 9065.5,
       "requests": 5,
       "requestsByEndpoint": {
         "observe": 5
@@ -158,11 +158,11 @@
       },
       "longTaskEntries": [],
       "frames": {
-        "count": 509,
-        "p50ms": 17.6,
-        "p95ms": 18.7,
-        "maxMs": 34.9,
-        "over25ms": 1,
+        "count": 543,
+        "p50ms": 16.7,
+        "p95ms": 16.8,
+        "maxMs": 16.9,
+        "over25ms": 0,
         "over50ms": 0
       },
       "domMutations": {
@@ -174,28 +174,36 @@
       "cpuProfileTop": [
         {
           "name": "(idle) @ (native):0",
-          "selfMs": 8973.81
+          "selfMs": 8417.3
         },
         {
           "name": "(program) @ (native):0",
-          "selfMs": 66.42
+          "selfMs": 586.21
+        },
+        {
+          "name": "requestAnimationFrame @ (native):0",
+          "selfMs": 36.93
         },
         {
           "name": "fetch @ (native):0",
-          "selfMs": 7.85
+          "selfMs": 6.48
         },
         {
-          "name": "post @ http://127.0.0.1:18977/ext/index.js:89",
-          "selfMs": 1.53
+          "name": "post @ http://127.0.0.1:18977/ext/index.js:91",
+          "selfMs": 1.65
         },
         {
-          "name": "update @ http://127.0.0.1:18977/ext/index.js:196",
-          "selfMs": 1.52
+          "name": "tick @ (native):4",
+          "selfMs": 1.56
+        },
+        {
+          "name": "setText @ http://127.0.0.1:18977/ext/index.js:195",
+          "selfMs": 1.43
         }
       ]
     },
     "continuousScroll": {
-      "elapsedMs": 14781.2,
+      "elapsedMs": 14205.6,
       "requests": 6,
       "requestsByEndpoint": {
         "observe": 6
@@ -223,11 +231,11 @@
       },
       "longTaskEntries": [],
       "frames": {
-        "count": 832,
-        "p50ms": 17.5,
-        "p95ms": 18.7,
-        "maxMs": 18.9,
-        "over25ms": 0,
+        "count": 851,
+        "p50ms": 16.7,
+        "p95ms": 16.8,
+        "maxMs": 33.3,
+        "over25ms": 1,
         "over50ms": 0
       },
       "domMutations": {
@@ -239,41 +247,49 @@
       "cpuProfileTop": [
         {
           "name": "(idle) @ (native):0",
-          "selfMs": 14649
+          "selfMs": 12976.18
         },
         {
           "name": "(program) @ (native):0",
-          "selfMs": 105.31
-        },
-        {
-          "name": "fetch @ (native):0",
-          "selfMs": 5.69
-        },
-        {
-          "name": "update @ http://127.0.0.1:18977/ext/index.js:196",
-          "selfMs": 1.55
-        },
-        {
-          "name": "json @ (native):0",
-          "selfMs": 1.55
-        },
-        {
-          "name": "post @ http://127.0.0.1:18977/ext/index.js:89",
-          "selfMs": 1.53
+          "selfMs": 1139.87
         },
         {
           "name": "requestAnimationFrame @ (native):0",
-          "selfMs": 1.51
+          "selfMs": 42.95
         },
         {
-          "name": "request @ http://127.0.0.1:18977/ext/index.js:110",
-          "selfMs": 1.1
+          "name": "tick @ (native):4",
+          "selfMs": 14.41
+        },
+        {
+          "name": "fetch @ (native):0",
+          "selfMs": 9.07
+        },
+        {
+          "name": "AbortController @ (native):0",
+          "selfMs": 1.58
+        },
+        {
+          "name": "post @ http://127.0.0.1:18977/ext/index.js:91",
+          "selfMs": 1.55
+        },
+        {
+          "name": "listener @ (native):8236",
+          "selfMs": 1.54
+        },
+        {
+          "name": "setText @ http://127.0.0.1:18977/ext/index.js:195",
+          "selfMs": 1.47
+        },
+        {
+          "name": "displayGeneration @ http://127.0.0.1:18977/ext/index.js:480",
+          "selfMs": 1.03
         }
       ]
     },
-    "replyVisibleMs": 80,
+    "replyVisibleMs": 594,
     "replyArrival": {
-      "elapsedMs": 384.7,
+      "elapsedMs": 904.8,
       "requests": 2,
       "requestsByEndpoint": {
         "observe": 1,
@@ -312,11 +328,11 @@
       },
       "longTaskEntries": [],
       "frames": {
-        "count": 21,
-        "p50ms": 17.9,
-        "p95ms": 18.7,
-        "maxMs": 18.7,
-        "over25ms": 0,
+        "count": 54,
+        "p50ms": 16.7,
+        "p95ms": 16.8,
+        "maxMs": 33.3,
+        "over25ms": 1,
         "over50ms": 0
       },
       "domMutations": {
@@ -328,45 +344,57 @@
       "cpuProfileTop": [
         {
           "name": "(idle) @ (native):0",
-          "selfMs": 289
+          "selfMs": 727.88
         },
         {
           "name": "(program) @ (native):0",
-          "selfMs": 61.7
+          "selfMs": 107.42
+        },
+        {
+          "name": "(anonymous) @ (native):1",
+          "selfMs": 22.46
         },
         {
           "name": "showRows @ http://127.0.0.1:18977/ext/index.js:558",
-          "selfMs": 11.65
+          "selfMs": 12.93
+        },
+        {
+          "name": "requestAnimationFrame @ (native):0",
+          "selfMs": 6.37
         },
         {
           "name": "fetch @ (native):0",
-          "selfMs": 3.09
-        },
-        {
-          "name": "getBoundingClientRect @ (native):0",
-          "selfMs": 3.08
+          "selfMs": 4.79
         },
         {
           "name": "predicate @ (native):3",
-          "selfMs": 1.69
+          "selfMs": 4.52
+        },
+        {
+          "name": "next @ (native):25",
+          "selfMs": 1.78
+        },
+        {
+          "name": "json @ (native):0",
+          "selfMs": 1.56
         },
         {
           "name": "digest @ http://127.0.0.1:18977/ext/display.js:4",
           "selfMs": 1.56
         },
         {
-          "name": "(garbage collector) @ (native):0",
+          "name": "displaySignature @ http://127.0.0.1:18977/ext/display.js:82",
           "selfMs": 1.51
         },
         {
-          "name": "displaySignature @ http://127.0.0.1:18977/ext/display.js:50",
-          "selfMs": 0.86
+          "name": "snapshotDepthMap @ http://127.0.0.1:18977/ext/display.js:22",
+          "selfMs": 1.06
         }
       ]
     },
-    "imageVisibleMs": 1899,
+    "imageVisibleMs": 1901,
     "imageArrival": {
-      "elapsedMs": 2202.9,
+      "elapsedMs": 2220,
       "requests": 3,
       "requestsByEndpoint": {
         "observe": 1,
@@ -416,10 +444,10 @@
       },
       "longTaskEntries": [],
       "frames": {
-        "count": 124,
-        "p50ms": 17.5,
-        "p95ms": 18.6,
-        "maxMs": 18.8,
+        "count": 133,
+        "p50ms": 16.7,
+        "p95ms": 16.8,
+        "maxMs": 16.9,
         "over25ms": 0,
         "over50ms": 0
       },
@@ -432,43 +460,51 @@
       "cpuProfileTop": [
         {
           "name": "(idle) @ (native):0",
-          "selfMs": 2093.87
+          "selfMs": 1900.38
         },
         {
           "name": "(program) @ (native):0",
-          "selfMs": 79.53
+          "selfMs": 211.39
         },
         {
           "name": "(anonymous) @ (native):1",
-          "selfMs": 7.13
+          "selfMs": 40.38
         },
         {
-          "name": "showRows @ http://127.0.0.1:18977/ext/index.js:558",
-          "selfMs": 3.07
-        },
-        {
-          "name": "fetch @ (native):0",
-          "selfMs": 3.06
-        },
-        {
-          "name": "(anonymous) @ http://127.0.0.1:18977/ext/index.js:566",
-          "selfMs": 1.56
-        },
-        {
-          "name": "digest @ http://127.0.0.1:18977/ext/display.js:4",
-          "selfMs": 1.55
-        },
-        {
-          "name": "load @ http://127.0.0.1:18977/ext/index.js:412",
-          "selfMs": 1.55
+          "name": "querySelectorAll @ (native):0",
+          "selfMs": 23.49
         },
         {
           "name": "requestAnimationFrame @ (native):0",
-          "selfMs": 1.51
+          "selfMs": 7.84
+        },
+        {
+          "name": "fetch @ (native):0",
+          "selfMs": 6.2
+        },
+        {
+          "name": "showRows @ http://127.0.0.1:18977/ext/index.js:558",
+          "selfMs": 5.06
+        },
+        {
+          "name": "(garbage collector) @ (native):0",
+          "selfMs": 4.82
+        },
+        {
+          "name": "predicate @ (native):3",
+          "selfMs": 3.26
+        },
+        {
+          "name": "load @ http://127.0.0.1:18977/ext/index.js:414",
+          "selfMs": 1.55
+        },
+        {
+          "name": "isNearBottom @ http://127.0.0.1:18977/ext/index.js:340",
+          "selfMs": 1.54
         },
         {
           "name": "getBoundingClientRect @ (native):0",
-          "selfMs": 0.08
+          "selfMs": 0.48
         }
       ]
     }
