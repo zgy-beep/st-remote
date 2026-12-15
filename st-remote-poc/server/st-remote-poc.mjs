@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 export const info = {
-    id: 'st-remote-poc', name: '酒馆跨设备遥控验证',
-    description: '临时测试队列，不写聊天文件、不代发模型请求。',
+    id: 'st-remote-poc', name: 'st-remote',
+    description: '酒馆遥控任务队列，不写聊天文件、不代发模型请求。',
 };
 
 const ID = /^[a-f0-9]{32}$/;

@@ -1,11 +1,11 @@
-# sillytavern-cross-device-sync
+# st-remote
 
-> PoC 手测阶段：实现仅放在 `st-remote-poc/`，不代表正式功能已验收。
+> 发布说明使用 st-remote；实现仍放在 `st-remote-poc/`，保留已安装插件的 ID 和路径。
 
 ## 当前阶段
 
-- 状态：0.1.3 隔离手测版（2026-12-15）
-- 入口：`README.md` → `docs/requirements.md`、`docs/architecture.md`、`docs/open-questions.md`
+- 状态：0.1.4 预览版（2026-12-15）
+- 入口：`README.md` → 安装、用法、诊断和兼容范围；设计档案位于 `docs/`
 - 下一步：按 `docs/mobile-remote-poc.md` 收集真实双端结果，再决定正式实现范围
 
 ## 约束

@@ -1,10 +1,10 @@
 {
-  "display_name": "跨设备遥控 · 实机验证",
+  "display_name": "st-remote · 跨设备遥控",
   "loading_order": 100,
   "js": "index.js",
   "css": "style.css",
   "author": "zgy-team",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "auto_update": false,
   "minimum_client_version": "1.19.0"
 }

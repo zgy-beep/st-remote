@@ -32,7 +32,7 @@ try:
         for page,mode,role in [(pc,'pc','此页接单（电脑）'),(phone,'phone','此页遥控（手机）')]:
             page.on('pageerror',lambda e:errors.append(str(e)))
             page.goto(base+'/?mode='+mode)
-            page.get_by_role('button',name='跨设备遥控',exact=True).click()
+            page.get_by_role('button',name='st-remote · 跨设备遥控',exact=True).click()
             page.get_by_role('button',name=role).click()
         phone.get_by_role('textbox',name='发给电脑酒馆').fill('实机前烟测')
         phone.get_by_role('button',name='发送到电脑').click(timeout=16000)
