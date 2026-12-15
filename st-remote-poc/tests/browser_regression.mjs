@@ -157,9 +157,9 @@ try {
 
         const deleteButton = phone.getByRole('button', { name: '删除电脑上的最后一条回复', exact: true });
         await deleteButton.waitFor({ state: 'visible', timeout: 6000 });
-        await phone.waitForFunction(() => !Array.from(document.querySelectorAll('.nvui-remote-recovery button')).at(-1)?.disabled, null, { timeout: 8000 });
+        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-recovery button:nth-child(2)')?.disabled, null, { timeout: 8000 });
         await deleteButton.click();
-        await phone.waitForFunction(() => document.querySelector('.nvui-remote-recovery button:last-child')?.textContent.includes('再点一次确认删除'));
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-recovery button:nth-child(2)')?.textContent.includes('再点一次确认删除'));
         await deleteButton.click();
         try {
             await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.innerText.includes('重 Roll 回复 1'), null, { timeout: 12000 });
@@ -174,6 +174,66 @@ try {
         await phone.waitForFunction(() => document.querySelector('.nvui-remote-notice')?.textContent.includes('电脑已删除'), null, { timeout: 6000 });
         counts = await (await fetch(`${base}/test/count`)).json();
         assert.deepEqual({ sends: counts.sends, rolls: counts.rolls, deletes: counts.deletes, edits: counts.edits }, { sends: 4, rolls: 1, deletes: 2, edits: 1 });
+
+        // 删除前面一楼造成错位：确认与编辑仍绑定最初看到的楼，不能作用到新占位者。
+        const post = (path, data) => fetch(base + path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+        const phoneRow = text => phone.locator('.nvui-remote-message').filter({hasText:text}).first();
+        const removeEarlier = async (text) => {
+            const rows = await (await fetch(base + '/api/chats/get')).json();
+            const index = rows.slice(1).findIndex(row => row.mes === text);
+            assert.ok(index >= 0);
+            assert.ok((await post('/test/delete',{index})).ok);
+            await pc.evaluate(() => window.__mockRefresh());
+            await phoneRow(text).waitFor({state:'detached',timeout:3200});
+        };
+        await phoneRow('模拟回复 1').click();
+        await detailDialog.getByRole('button',{name:'删除电脑此楼',exact:true}).click();
+        await removeEarlier('连续测试 1');
+        await detailDialog.getByRole('button',{name:'再点一次确认删除此楼',exact:true}).click();
+        await detailDialog.getByRole('alert').getByText(/楼已移动或修改/).waitFor();
+        assert.equal((await (await fetch(base+'/test/count')).json()).deletes,3);
+        await detailDialog.getByRole('button',{name:'返回遥控面板'}).click();
+        await phoneRow('模拟回复 2').click();
+        await detailDialog.getByRole('button',{name:'编辑电脑此楼',exact:true}).click();
+        const draft = detailDialog.getByRole('textbox',{name:'编辑此楼原文'});
+        await draft.fill('错位后保留的草稿');
+        await removeEarlier('连续测试 2');
+        await detailDialog.getByRole('button',{name:'保存到电脑',exact:true}).click();
+        await detailDialog.getByRole('alert').getByText(/楼已移动或修改/).waitFor();
+        assert.equal(await draft.inputValue(),'错位后保留的草稿');
+        assert.equal((await (await fetch(base+'/test/count')).json()).edits,1);
+        await detailDialog.getByRole('button',{name:'返回遥控面板'}).click();
+
+        // 请求没到服务器/已入队但丢了响应：两种都用原 ID，恰好执行一次。
+        for (const received of [false,true]) {
+            const ids = [], queries = [];
+            const pattern = '**/api/plugins/st-remote-poc/enqueue';
+            const statusPattern = '**/api/plugins/st-remote-poc/recovery-status';
+            const intercept = async route => {
+                const body=route.request().postDataJSON();
+                if (body.action !== 'roll') return route.continue();
+                ids.push(body.requestId);
+                if (ids.length > 1) return route.continue();
+                if (received) await route.fetch();
+                await route.abort('timedout');
+            };
+            const inspect = route => { queries.push(route.request().postDataJSON().requestId); return route.continue(); };
+            await phone.route(pattern,intercept);
+            await phone.route(statusPattern,inspect);
+            await rollButton.click();
+            await phone.getByRole('button',{name:'查询／重试原楼层操作',exact:true}).click();
+            const name='重 Roll 回复 '+(received ? 3 : 2);
+            await phoneRow(name).waitFor({state:'visible',timeout:12000});
+            await phone.waitForFunction(name => [...document.querySelectorAll('.nvui-remote-message')].some(row => row.innerText.includes(name) && row.querySelector('img')?.naturalWidth),name,{timeout:12000});
+            await pc.evaluate(() => window.__mockRefresh());
+            assert.equal((await (await fetch(base+'/test/count')).json()).rolls,received ? 3 : 2);
+            assert.deepEqual(queries,[ids[0]]);
+            assert.deepEqual(ids,received ? [ids[0]] : [ids[0],ids[0]]);
+            await phone.unroute(pattern,intercept);
+            await phone.unroute(statusPattern,inspect);
+            await phone.getByRole('button',{name:'发送到电脑',exact:true}).waitFor({state:'visible'});
+            await phone.waitForFunction(()=>!document.querySelector('.nvui-remote-compose button').disabled);
+        }
 
         await phone.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).click();
         const diagnostics = await phone.locator('.nvui-remote-logs').innerText();
@@ -275,7 +335,7 @@ try {
         assert.deepEqual(errors, []);
         await context.close();
     }
-    console.log(JSON.stringify({ ok: true, covered: ['3-round-send-once', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
+    console.log(JSON.stringify({ ok: true, covered: ['3-round-send-once', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
 } finally {
     await browser.close();
     for (const child of hosts) child.kill();

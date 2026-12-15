@@ -4,6 +4,7 @@ import { getRegexedString, getRegexScripts } from '/scripts/extensions/regex/eng
 import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
 import { describeSnapshotMessage, digest, displaySignature, renderDisplayMessage, snapshotDepthMap } from './display.js';
 import { formatSnapshotMessage, sanitizeSnapshotHtml } from './native-display.js';
+import { canRetryMissing, floorRef, matchesFloor } from './recovery.js';
 import './ui-kit/nvui-api.js';
 
 const Kit = globalThis.NVUI;
@@ -11,6 +12,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const RECOVERY_PROTOCOL = 2;
 const MAX_ROWS = 30;
 const BOTTOM_GAP = 80;
 const FIRST_ROWS = 2;
@@ -20,7 +22,7 @@ const seen = new Set();
 const displayCache = new Map();
 const imageRatios = new Map();
 let mode = 'off', pinned = null, busy = false, sending = false, retry = null;
-let recoveryRetry = null, confirmDelete = false, confirmDeleteTimer = 0;
+let recoveryRetry = null, confirmDelete = null, confirmDeleteTimer = 0;
 let observation = null, latestError = '', revision = 0, tickRunning = false;
 let refreshRequested = false, tickController = null;
 let visibleRows = new Map();
@@ -129,7 +131,7 @@ const request = (route, target, extra = {}, signal) => post('/api/plugins/st-rem
 const readChat = async (target, signal) => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }, signal));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.7',
+    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.8',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
     onClose: onPanelClose,
@@ -166,7 +168,8 @@ rollButton.setAttribute('aria-label', '让电脑重新 Roll 最后一条回复')
 const deleteReplyButton = btn('删除电脑最后回复', () => armDeleteReply());
 deleteReplyButton.setAttribute('aria-label', '删除电脑上的最后一条回复');
 const recoveryBar = node('div', 'nvui-remote-actions nvui-remote-recovery');
-recoveryBar.append(rollButton, deleteReplyButton);
+const recoveryQuery = btn('查询／重试原楼层操作', () => void queryRecovery());
+recoveryBar.append(rollButton, deleteReplyButton, recoveryQuery);
 const detail = document.createElement('dialog');
 detail.className = 'nvui-remote-detail';
 detail.setAttribute('aria-label', '楼层消息详情与编辑');
@@ -191,7 +194,11 @@ const detailDeleteButton = btn('删除电脑此楼', () => armDetailDelete());
 const detailRollButton = btn('电脑重新 Roll 此楼', () => void rollFloorFromDetail());
 detailSaveButton.hidden = true;
 detailCancelEditButton.hidden = true;
-detailActions.append(detailEditButton, detailSaveButton, detailCancelEditButton, detailDeleteButton, detailRollButton);
+const detailQuery = btn('查询／重试原楼层操作', async () => {
+    await queryRecovery();
+    if (detail.open) mirrorNoticeToDetail();
+});
+detailActions.append(detailEditButton, detailSaveButton, detailCancelEditButton, detailDeleteButton, detailRollButton, detailQuery);
 detail.append(detailHeader, detailNotice, detailView, detailActions, detailEditor);
 document.body.append(detail);
 panel.addNode('chat', connected);
@@ -218,7 +225,7 @@ panel.addNode('logs', list);
 panel.panel.addEventListener('click', (event) => {
     if (event.target.closest?.('.nvui-tab,.nvui-bottom-nav-item')) setTimeout(scheduleLogRender, 0);
 });
-let detailIndex = -1, detailConfirmDelete = false, detailConfirmTimer = 0;
+let detailEditJob = '', detailIndex = -1, detailRef = null, detailOriginal = '', detailConfirmDelete = false, detailConfirmTimer = 0;
 function diagnostic() {
     const steps = (observation?.jobs ?? []).flatMap(j => j.steps.map(s => ({
         time: new Date(s.time).toISOString(), code: s.state, reason: s.reason, job: j.id.slice(0, 8),
@@ -241,7 +248,7 @@ function renderLog() {
     logDirty = false;
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.7', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.8', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-log.json';
@@ -271,6 +278,8 @@ function notify(code, detail = '', kind = 'info', persist = kind === 'error') {
 function recoveryBlockedReason() {
     if (!sameChat(pinned, current())) return '当前页面不在遥控的原聊天';
     if (navigator.onLine === false) return '手机当前离线，等待联网后再操作';
+    if (observation?.recoveryProtocol !== RECOVERY_PROTOCOL) return '请同时升级服务端插件和前端扩展';
+    if (retry) return '请先处理上一条发送请求';
     if (recoveryRetry) return '上一操作结果未知，请先点击对应的“查询／重试”按钮';
     if (!observation?.online) return '电脑接单页尚未在线';
     const last = observation?.jobs?.at(-1);
@@ -291,20 +300,11 @@ function announceJob(job) {
     showNotice(jobLabel(job) + (detail ? ` · ${detail}` : ''), kind, terminalProblem, notice);
 }
 function recoveryTarget(action, index = latestSnapshot.length - 1) {
-    if (!hasRendered || !latestSnapshot.length) return null;
-    const row = latestSnapshot[index];
-    if (!row || row.is_system) return null;
-    if (action === 'roll' && index !== latestSnapshot.length - 1) return null;
-    return {
-        action,
-        ref: {
-            index,
-            sendDate: typeof row.send_date === 'string' ? row.send_date : '',
-            swipeId: Number.isInteger(row.swipe_id) ? row.swipe_id : 0,
-            isUser: !!row.is_user,
-        },
-    };
+    if (!hasRendered) return null;
+    const ref = floorRef(latestSnapshot, index);
+    return matchesFloor(latestSnapshot, ref, action) ? { action, ref } : null;
 }
+
 function jobLabel(job) {
     if (!job) return '';
     if (job.action === 'delete') {
@@ -321,7 +321,7 @@ function jobLabel(job) {
 function resetDeleteConfirm() {
     if (confirmDeleteTimer) clearTimeout(confirmDeleteTimer);
     confirmDeleteTimer = 0;
-    confirmDelete = false;
+    confirmDelete = null;
 }
 function resetDetailConfirm() {
     if (detailConfirmTimer) clearTimeout(detailConfirmTimer);
@@ -330,6 +330,8 @@ function resetDetailConfirm() {
 }
 function endDetailEdit() {
     detailEditor.hidden = true;
+    detailEditor.readOnly = false;
+    detailEditJob = '';
     detailEditor.value = '';
     detailEditButton.hidden = false;
     detailSaveButton.hidden = true;
@@ -338,7 +340,7 @@ function endDetailEdit() {
 function closeFloorDetail() {
     resetDetailConfirm();
     if (detail.open) detail.close();
-    detailIndex = -1;
+    detailIndex = -1; detailRef = null; detailOriginal = '';
     detailView.replaceChildren();
     detailNotice.hidden = true;
     detailNotice.textContent = '';
@@ -355,22 +357,24 @@ function openFloorDetail(index) {
     detailNotice.hidden = true;
     detailNotice.textContent = '';
     detailIndex = index;
+    detailRef = floorRef(latestSnapshot, index);
+    detailOriginal = row.mes;
     const name = row.name || (row.is_user ? '你' : '角色');
     detailTitle.textContent = `第 ${index + 1} 楼 · ${name}`;
     detailView.replaceChildren();
     detailView.className = `nvui-remote-message-text nvui-remote-detail-text nvui-remote-message-text--${view.displayMode}`;
     if (view.displayMode === 'html') detailView.innerHTML = view.text.innerHTML;
     else detailView.textContent = view.text.textContent;
-    const system = row.is_system === true;
+    const system = !detailRef;
     detailEditButton.hidden = system;
-    detailDeleteButton.hidden = system;
+    detailDeleteButton.hidden = system || detailRef.isUser;
     detailDeleteButton.textContent = '删除电脑此楼';
     detailRollButton.hidden = system || index !== latestSnapshot.length - 1;
     if (!detail.open) detail.showModal();
 }
 function beginDetailEdit() {
-    if (detailIndex < 0 || !latestSnapshot[detailIndex]) return;
-    detailEditor.value = latestSnapshot[detailIndex].mes;
+    if (!matchesFloor(latestSnapshot, detailRef, 'edit')) { notifyStaleDetail(); return; }
+    detailEditor.value = detailOriginal;
     detailEditor.hidden = false;
     detailEditButton.hidden = true;
     detailSaveButton.hidden = false;
@@ -383,13 +387,14 @@ function mirrorNoticeToDetail() {
 }
 async function saveFloorEdit() {
     if (detailIndex < 0) return;
-    if (await submitRecovery('edit', detailIndex, detailEditor.value)) closeFloorDetail();
-    else mirrorNoticeToDetail();
+    await submitRecovery('edit', detailRef, detailEditor.value);
+    if (detail.open) mirrorNoticeToDetail();
 }
 function armDetailDelete() {
     if (detailIndex < 0 || detailDeleteButton.disabled) return;
     const blocked = recoveryBlockedReason();
     if (blocked) { showNotice(blocked, 'error', true, detailNotice); return; }
+    if (!matchesFloor(latestSnapshot, detailRef, 'delete')) { notifyStaleDetail(); return; }
     if (!detailConfirmDelete) {
         detailConfirmDelete = true;
         detailDeleteButton.textContent = '再点一次确认删除此楼';
@@ -397,57 +402,95 @@ function armDetailDelete() {
         return;
     }
     resetDetailConfirm();
-    void submitRecovery('delete', detailIndex).then((ok) => { if (ok) closeFloorDetail(); else mirrorNoticeToDetail(); });
+    void submitRecovery('delete', detailRef).then((ok) => { if (ok) closeFloorDetail(); else mirrorNoticeToDetail(); });
 }
 async function rollFloorFromDetail() {
     if (detailIndex < 0) return;
-    if (await submitRecovery('roll', detailIndex)) closeFloorDetail();
+    if (await submitRecovery('roll', detailRef)) closeFloorDetail();
     else mirrorNoticeToDetail();
+}
+function notifyStaleDetail() {
+    resetDetailConfirm();
+    setText(detailDeleteButton, '删除电脑此楼');
+    notify('LOCAL_CONTEXT_CHANGED', '这楼已移动或修改；请复制草稿后重新打开目标楼层', 'error');
+    mirrorNoticeToDetail();
 }
 function armDeleteReply() {
     if (deleteReplyButton.disabled) return;
     if (!confirmDelete) {
-        confirmDelete = true;
-        confirmDeleteTimer = setTimeout(() => { confirmDelete = false; confirmDeleteTimer = 0; update(); }, 4000);
+        confirmDelete = recoveryTarget('delete')?.ref ?? null;
+        if (!confirmDelete) return;
+        confirmDeleteTimer = setTimeout(() => { resetDeleteConfirm(); update(); }, 4000);
         update();
         return;
     }
+    const ref = confirmDelete;
     resetDeleteConfirm();
-    void submitRecovery('delete');
+    void submitRecovery('delete', ref);
 }
-async function submitRecovery(action, index = latestSnapshot.length - 1, editText = null) {
+async function submitRecovery(action, ref = recoveryTarget(action)?.ref, editText = null) {
     if (mode !== 'phone') return false;
     const blocked = recoveryBlockedReason();
     if (blocked) { notify('NOT_READY', blocked, 'error'); return false; }
-    if (recoveryRetry && recoveryRetry.action !== action) { notify('BUSY', '请先处理上一结果未知的操作', 'error'); return false; }
-    const target = recoveryTarget(action, index);
-    if (!target) { notify('INVALID_MESSAGE', '当前楼层不支持该操作；重新 Roll 只支持最后一条消息', 'error'); return false; }
-    if (!recoveryRetry) {
-        if (!observation?.epoch) { notify('WORKER_NOT_READY', '尚未取得队列状态', 'error'); return false; }
-        if (action === 'edit' && (typeof editText !== 'string' || editText.length > 20000 || editText.includes('\0'))) {
-            notify('INVALID_MESSAGE', '编辑文本为空、超长或含非法字符', 'error'); return false;
-        }
-        recoveryRetry = { ...target, ...(action === 'edit' ? { text: editText } : {}), requestId: id(), epoch: observation.epoch };
+    if (!matchesFloor(latestSnapshot, ref, action)) {
+        if (detail.open) notifyStaleDetail();
+        else notify('LOCAL_CONTEXT_CHANGED', '楼层已移动或修改，操作没有提交', 'error');
+        update();
+        return false;
     }
-    const pending = recoveryRetry;
+    if (action === 'edit' && (typeof editText !== 'string' || editText.length > 20000 || editText.includes('\0'))) {
+        notify('INVALID_MESSAGE', '编辑文本超长或含非法字符', 'error');
+        return false;
+    }
+    const pending = { action, ref, target: { ...pinned }, ...(action === 'edit' ? { text: editText } : {}),
+        requestId: id(), epoch: observation.epoch, startedAt: Date.now() };
+    return sendRecovery(pending, false);
+}
+async function queryRecovery() {
+    if (!recoveryRetry || sending || mode !== 'phone' || navigator.onLine === false || !sameChat(recoveryRetry.target, current())) return false;
+    return sendRecovery(recoveryRetry, true);
+}
+async function sendRecovery(pending, query) {
+    recoveryRetry = pending;
     sending = true; update();
+    const { action, ref, target, epoch, requestId } = pending;
     try {
-        const job = await request('enqueue', pinned, {
-            action: pending.action, ref: pending.ref, requestId: pending.requestId, epoch: pending.epoch,
-            ...(pending.action === 'edit' ? { text: pending.text } : {}),
-        });
+        let job = null;
+        if (query) {
+            ({ job } = await request('recovery-status', target, { requestId, epoch }));
+            if (!job && (!sameChat(target, current()) || !canRetryMissing(pending, observation, latestSnapshot, Date.now()))) {
+                recoveryRetry = null;
+                notify('VERIFY_LOCALLY', '找不到旧回执或楼层已变化，没有补发；请在电脑核对', 'error');
+                return false;
+            }
+        }
+        if (!job) job = await request('enqueue', target, { action, ref, epoch, requestId,
+            ...(action === 'edit' ? { text: pending.text } : {}) });
         observation = { ...observation, ready:false, jobs:[...(observation?.jobs ?? []).filter(j => j.id !== job.id), job] };
         recoveryRetry = null; latestError = ''; resetDeleteConfirm();
-        showNotice(`已提交到电脑：${jobLabel(job)}`, 'info', false, notice);
-        return true;
+        if (query) announcedJob = '';
+        announceJob(job);
+        if (action === 'edit' && detail.open && detailRef === ref) {
+            detailEditJob = job.id;
+            settleDetailEdit(job);
+        }
+        return job.state !== 'unknown' && job.state !== 'blocked';
     } catch (e) {
         latestError = errorCode(e);
         if (['WORKER_OFFLINE','WORKER_BUSY','WORKER_NOT_READY','QUEUE_RESET','INVALID_MESSAGE','TEST_QUEUE_LIMIT','REQUEST_CONFLICT'].includes(latestError)) recoveryRetry = null;
-        else log('REQUEST_RETRY', pending.requestId.slice(0,8));
-        log(latestError, pending.requestId.slice(0,8), { http:e.http });
+        else log('REQUEST_RETRY', requestId.slice(0,8));
+        log(latestError, requestId.slice(0,8), { http:e.http });
         notify(latestError, '操作未确认，请查看电脑实际状态', 'error');
     } finally { sending = false; update(); }
     return false;
+}
+function settleDetailEdit(job) {
+    if (!detailEditJob || job?.id !== detailEditJob) return;
+    if (job.state === 'done') closeFloorDetail();
+    else if (job.state === 'blocked' || job.state === 'unknown') {
+        detailEditJob = '';
+        mirrorNoticeToDetail();
+    }
 }
 function update() {
     const same = sameChat(pinned, current());
@@ -465,23 +508,22 @@ function update() {
     if (input.readOnly !== !!retry) input.readOnly = !!retry;
     const rollTarget = recoveryTarget('roll');
     const deleteTarget = recoveryTarget('delete');
-    const retryRoll = recoveryRetry?.action === 'roll';
-    const retryDelete = recoveryRetry?.action === 'delete';
     recoveryBar.hidden = mode !== 'phone' || !same;
-    rollButton.hidden = !rollTarget && !retryRoll;
-    deleteReplyButton.hidden = !deleteTarget && !retryDelete;
-    const recoveryLocked = sending || !same || !hasRendered || (recoveryRetry === null && (!observation?.ready || active));
-    const rollDisabled = recoveryLocked || (!!recoveryRetry && !retryRoll) || (!retryRoll && !rollTarget);
-    const deleteDisabled = recoveryLocked || (!!recoveryRetry && !retryDelete) || (!retryDelete && !deleteTarget);
-    if (rollButton.disabled !== rollDisabled) rollButton.disabled = rollDisabled;
-    if (deleteReplyButton.disabled !== deleteDisabled) deleteReplyButton.disabled = deleteDisabled;
-    setText(rollButton, retryRoll ? '查询／重试原 Roll' : '电脑重新 Roll');
-    setText(deleteReplyButton, retryDelete ? '查询／重试原删除' : confirmDelete ? '再点一次确认删除' : '删除电脑最后回复');
     const reason = recoveryBlockedReason();
-    const rollTitle = retryRoll ? '结果未知：点击复用原请求编号查询或重试' : rollTarget ? reason : '只有最后一条消息支持按酒馆标准重新 Roll';
-    const deleteTitle = retryDelete ? '结果未知：点击复用原请求编号查询或重试' : deleteTarget ? reason : '当前最后一条是用户消息或系统消息，没有可删除的角色回复';
-    if (rollButton.title !== rollTitle) rollButton.title = rollTitle;
-    if (deleteReplyButton.title !== deleteTitle) deleteReplyButton.title = deleteTitle;
+    rollButton.hidden = !rollTarget;
+    deleteReplyButton.hidden = !deleteTarget && !confirmDelete;
+    rollButton.disabled = !!reason || !rollTarget;
+    deleteReplyButton.disabled = !!reason || (!deleteTarget && !confirmDelete);
+    setText(deleteReplyButton, confirmDelete ? '再点一次确认删除' : '删除电脑最后回复');
+    rollButton.title = reason;
+    deleteReplyButton.title = reason;
+    for (const button of [recoveryQuery, detailQuery]) {
+        button.hidden = !recoveryRetry;
+        button.disabled = sending || !same || navigator.onLine === false;
+    }
+    detailEditor.readOnly = !!detailEditJob || recoveryRetry?.action === 'edit';
+    for (const button of [detailSaveButton, detailDeleteButton, detailRollButton]) button.disabled = !!reason || !!detailEditJob;
+
 }
 function abortPhoneTick() {
     refreshRequested = false;
@@ -500,6 +542,7 @@ function setRole(next) {
     revision++;
     pinned = next === 'off' ? null : target;
     mode = next;
+    closeFloorDetail();
     observation = null; latestError = '';
     recoveryRetry = null; resetDeleteConfirm();
     for (const view of visibleRows.values()) disposeView(view);
@@ -578,10 +621,9 @@ async function runJob(target, job) {
         if (job.action === 'delete' || job.action === 'roll' || job.action === 'edit') {
             const ref = job.ref;
             const row = ref ? baseline[ref.index] : null;
-            const matchesTarget = row && (job.action !== 'roll' || ref.index === baseline.length - 1) &&
-                row.send_date === ref.sendDate && (row.swipe_id ?? 0) === ref.swipeId && !!row.is_user === ref.isUser &&
-                (job.action !== 'delete' || !row.is_user);
-            if (!matchesTarget) throw Error('LOCAL_CONTEXT_CHANGED');
+            if (!matchesFloor(baseline, ref, job.action) || !matchesFloor(ctx().chat, ref, job.action)) {
+                throw Error('LOCAL_CONTEXT_CHANGED');
+            }
             const c = ctx();
             state = 'unknown';
             log('RECOVERY_START', short);
@@ -590,7 +632,7 @@ async function runJob(target, job) {
                 await c.deleteMessage(ref.index);
                 for (let i = 0; i < 8; i++) {
                     const latest = await readChat(target);
-                    if (!latest[ref.index] || latest[ref.index].send_date !== ref.sendDate) {
+                    if (!latest.some(item => item.send_date === ref.sendDate)) {
                         state = 'done'; log('RECOVERY_DELETE_DONE', short); break;
                     }
                     await wait(300);
@@ -621,7 +663,8 @@ async function runJob(target, job) {
                 let editor = null;
                 for (let i = 0; i < 10 && !editor; i++) {
                     await wait(100);
-                    editor = document.querySelector('#curEditTextarea');
+                    if (!sameChat(target, current()) || !matchesFloor(ctx().chat, ref, 'edit')) throw Error('LOCAL_CONTEXT_CHANGED');
+                    editor = document.querySelector(`.mes[mesid="${ref.index}"] #curEditTextarea`);
                 }
                 if (!editor) throw Error('LOCAL_CONTEXT_CHANGED');
                 editor.value = job.text;
@@ -631,7 +674,7 @@ async function runJob(target, job) {
                 confirmButton.click();
                 for (let i = 0; i < 10; i++) {
                     const latest = await readChat(target);
-                    if (latest[ref.index]?.mes === job.text) { state = 'done'; log('RECOVERY_EDIT_DONE', short); break; }
+                    if (latest[ref.index]?.send_date === ref.sendDate && latest[ref.index]?.mes === job.text) { state = 'done'; log('RECOVERY_EDIT_DONE', short); break; }
                     await wait(300);
                 }
                 if (state !== 'done') failureReason = 'EDIT_NOT_OBSERVED';
@@ -1039,7 +1082,7 @@ async function tick() {
     tickController = controller;
     try {
         if (mode === 'worker') {
-            const { job } = await request('worker', target, { tab, take:deskReady(target) });
+            const { job } = await request('worker', target, { tab, take:deskReady(target), recoveryProtocol: RECOVERY_PROTOCOL });
             if (job) await runJob(target, job);
             if (g === revision) observation = await request('observe', target);
         } else {
@@ -1048,11 +1091,12 @@ async function tick() {
             if (!data.epoch) throw Error('VERSION_MISMATCH');
             let reset = false;
             if (((retry && retry.epoch !== data.epoch) || (recoveryRetry && recoveryRetry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
-                retry = null; recoveryRetry = null; resetDeleteConfirm(); log('QUEUE_RESET'); reset = true;
+                retry = null; recoveryRetry = null; detailEditJob = ''; resetDeleteConfirm(); log('QUEUE_RESET'); reset = true;
                 showNotice(codeText('QUEUE_RESET'), 'error', true, notice);
             }
             observation = data;
             announceJob(data.jobs?.at(-1));
+            if (detailEditJob) settleDetailEdit(data.jobs?.find(job => job.id === detailEditJob));
             const nextGeneration = displayGeneration();
             const needSnapshot = !hasRendered || !data.chatVersion || data.chatVersion !== snapshotVersion;
             const needReformat = nextGeneration !== currentGeneration;

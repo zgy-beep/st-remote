@@ -37,13 +37,14 @@ function chatVersion(target, user) {
         return null;
     }
 }
+const RECOVERY_PROTOCOL = 2;
 const ACTIONS = new Set(['send', 'delete', 'roll', 'edit']);
 function recoveryRef(ref) {
     if (!ref || typeof ref !== 'object' || !Number.isInteger(ref.index) || ref.index < 0 || ref.index > 1000000) return null;
-    if (typeof ref.sendDate !== 'string' || ref.sendDate.length > 200) return null;
+    if (typeof ref.sendDate !== 'string' || !ref.sendDate.trim() || ref.sendDate.length > 200) return null;
     if (!Number.isInteger(ref.swipeId) || ref.swipeId < 0 || ref.swipeId > 10000) return null;
-    if (typeof ref.isUser !== 'boolean') return null;
-    return { index: ref.index, sendDate: ref.sendDate, swipeId: ref.swipeId, isUser: ref.isUser };
+    if (typeof ref.isUser !== 'boolean' || !/^[0-9a-f]{14}$/.test(ref.contentVersion ?? '')) return null;
+    return { index: ref.index, sendDate: ref.sendDate, swipeId: ref.swipeId, isUser: ref.isUser, contentVersion: ref.contentVersion };
 }
 const safe = ({ id, action, state, created, updated, reason, steps }) => ({ id, action, state, created, updated, reason, steps });
 
@@ -80,7 +81,15 @@ export function makeRouter(router, now = Date.now) {
     router.post('/observe', route(({ u, body, key, t, res, user }) => {
         const jobs = [...u.jobs.values()].filter(j => j.key === key).slice(-12).map(safe);
         const online = !!(live(u,t) && u.worker.key === key);
-        return res.json({ epoch, online, ready: online && u.worker.ready && !active(u), jobs, chatVersion: chatVersion(body.target, user) });
+        return res.json({ epoch, recoveryProtocol: RECOVERY_PROTOCOL, online, ready: online && u.worker.ready && !active(u), jobs, chatVersion: chatVersion(body.target, user) });
+    }));
+    router.post('/recovery-status', route(({ u, body, key, res }) => {
+        if (body.epoch !== epoch) return res.status(409).json({ error: 'QUEUE_RESET' });
+        if (!ID.test(body.requestId ?? '')) return res.status(400).json({ error: 'INVALID_MESSAGE' });
+        const job = u.jobs.get(body.requestId);
+        if (!job) return res.json({ job: null });
+        if (job.key !== key || job.action === 'send') return res.status(409).json({ error: 'REQUEST_CONFLICT' });
+        return res.json({ job: safe(job) });
     }));
     router.post('/enqueue', route(({ u, body, key, t, res }) => {
         if (body.epoch !== epoch) return res.status(409).json({ error: 'QUEUE_RESET' });
@@ -117,6 +126,10 @@ export function makeRouter(router, now = Date.now) {
         u.worker = { key, tab: body.tab, time: t, ready: body.take === true };
         const job = active(u);
         if (!body.take || job?.key !== key || job?.state !== 'queued') return res.json({ job: null });
+        if (job.action !== 'send' && body.recoveryProtocol !== RECOVERY_PROTOCOL) {
+            mark(job, 'blocked', 'VERSION_MISMATCH', t);
+            return res.json({ job: null });
+        }
         const text = job.text;
         job.worker = body.tab;
         job.claim = randomUUID();

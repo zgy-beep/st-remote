@@ -1,3 +1,4 @@
+import {floorRef,matchesFloor,canRetryMissing} from '../extension/recovery.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -246,13 +247,13 @@ test('chat version rejects path traversal and absent directories',()=>{
 
 test('recovery actions are referenced, deduplicated and finish without send states',()=>{
     const {call,tab}=fixture();
-    call('worker',{tab,take:true});
-    const ref={index:2,sendDate:'a2',swipeId:1,isUser:false};
+    call('worker',{tab,take:true,recoveryProtocol:2});
+    const ref={index:2,sendDate:'a2',swipeId:1,isUser:false,contentVersion:'a'.repeat(14)};
     const deleteId='d'.repeat(32);
     assert.equal(call('enqueue',{requestId:'e'.repeat(32),action:'delete',ref:{index:2}}).status,400);
     assert.equal(call('enqueue',{requestId:deleteId,action:'delete',ref}).data.state,'queued');
     assert.equal(call('enqueue',{requestId:deleteId,action:'delete',ref}).data.state,'queued');
-    const claimed=call('worker',{tab,take:true}).data.job;
+    const claimed=call('worker',{tab,take:true,recoveryProtocol:2}).data.job;
     assert.equal(claimed.action,'delete');
     assert.deepEqual(claimed.ref,ref);
     assert.equal(claimed.text,undefined);
@@ -261,11 +262,45 @@ test('recovery actions are referenced, deduplicated and finish without send stat
     assert.equal(finished.state,'done');
     assert.equal(finished.action,'delete');
     assert.equal(finished.reason,'MESSAGE_DELETED');
-    call('worker',{tab,take:true});
+    call('worker',{tab,take:true,recoveryProtocol:2});
     const rollId='f'.repeat(32);
     assert.equal(call('enqueue',{requestId:rollId,action:'roll',ref}).data.state,'queued');
-    const roll=call('worker',{tab,take:true}).data.job;
+    const roll=call('worker',{tab,take:true,recoveryProtocol:2}).data.job;
     assert.equal(roll.action,'roll');
     assert.equal(call('finish',{tab,id:rollId,claim:roll.claim,state:'done'}).data.reason,'ROLL_FINISHED');
     assert.ok(!JSON.stringify(call('observe').data).includes('hello'));
+});
+
+test('floor write is bound to the original position, content and swipe',()=>{
+    const a={send_date:'A',mes:'alpha'}, b={send_date:'B',mes:'bravo',swipe_id:0}, c={send_date:'C',mes:'charlie'};
+    const ref=floorRef([a,b,c],1);
+    assert.ok(matchesFloor([a,b,c],ref,'delete'));
+    assert.ok(!matchesFloor([b,c],ref,'delete'));
+    assert.ok(!matchesFloor([a,{...b,mes:'changed'},c],ref,'edit'));
+    assert.ok(!matchesFloor([a,{...b,swipe_id:1},c],ref,'edit'));
+    assert.ok(!matchesFloor([a,b,c,{...b}],ref,'delete'));
+    assert.equal(floorRef([{mes:'no date'}],0),null);
+    assert.ok(!matchesFloor([a,b,c],ref,'roll'));
+    const pending={ref,action:'delete',epoch:'original',startedAt:100};
+    assert.ok(canRetryMissing(pending,{epoch:'original'},[a,b,c],101));
+    assert.ok(!canRetryMissing(pending,{epoch:'reset'},[a,b,c],101));
+    assert.ok(!canRetryMissing(pending,{epoch:'original'},[a,b,c],120100));
+});
+
+test('recovery status is read-only, isolated and still works without a ready worker',()=>{
+    const { call, tab, target }=fixture();
+    const ref=floorRef([{send_date:'A',mes:'sample'}],0);
+    const requestId='e'.repeat(32);
+    const data={requestId,action:'delete',ref};
+    assert.deepEqual(call('recovery-status',{requestId}).data,{job:null});
+    assert.equal(call('enqueue',data).status,409);
+    call('worker',{tab,take:true,recoveryProtocol:2});
+    assert.equal(call('enqueue',data).data.state,'queued');
+    assert.equal(call('recovery-status',{requestId}).data.job.state,'queued');
+    assert.equal(call('recovery-status',{requestId},'other').data.job,null);
+    assert.equal(call('recovery-status',{requestId,target:{...target,chat:'other'}}).status,409);
+    assert.equal(call('recovery-status',{requestId,epoch:'other'}).data.error,'QUEUE_RESET');
+    assert.equal(call('worker',{tab,take:true}).data.job,null);
+    assert.equal(call('recovery-status',{requestId}).data.job.reason,'VERSION_MISMATCH');
+    assert.equal(call('enqueue',data).data.state,'blocked');
 });
