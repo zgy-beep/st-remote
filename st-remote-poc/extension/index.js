@@ -13,6 +13,7 @@ const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.t
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const RECOVERY_PROTOCOL = 2;
+const SEND_RETRY_MS = 120_000;
 const MAX_ROWS = 30;
 const BOTTOM_GAP = 80;
 const FIRST_ROWS = 2;
@@ -25,6 +26,7 @@ let mode = 'off', pinned = null, busy = false, sending = false, retry = null;
 let recoveryRetry = null, confirmDelete = null, confirmDeleteTimer = 0;
 let observation = null, latestError = '', revision = 0, tickRunning = false;
 let refreshRequested = false, tickController = null;
+let phoneSync = 'pending';
 let visibleRows = new Map();
 let latestSnapshot = [];
 let hasRendered = false, snapshotVersion = null, currentGeneration = '';
@@ -131,14 +133,14 @@ const request = (route, target, extra = {}, signal) => post('/api/plugins/st-rem
 const readChat = async (target, signal) => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }, signal));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.8',
+    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.9',
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
     onClose: onPanelClose,
 });
 const launcher = btn('st-remote · 跨设备遥控', () => {
     panel.open();
-    setTimeout(() => { scheduleLogRender(); if (mode === 'phone') requestTick(); }, 0);
+    setTimeout(() => { scheduleLogRender(); if (mode === 'phone') resumePhone(); }, 0);
 });
 launcher.id = 'st-remote-poc-open';
 const dock = document.querySelector('#extensionsMenu') ?? document.querySelector('#extensions_settings2');
@@ -248,7 +250,7 @@ function renderLog() {
     logDirty = false;
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.8', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.9', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-log.json';
@@ -278,6 +280,7 @@ function notify(code, detail = '', kind = 'info', persist = kind === 'error') {
 function recoveryBlockedReason() {
     if (!sameChat(pinned, current())) return '当前页面不在遥控的原聊天';
     if (navigator.onLine === false) return '手机当前离线，等待联网后再操作';
+    if (phoneSync !== 'current' || document.hidden) return '正在确认电脑状态，请稍候';
     if (observation?.recoveryProtocol !== RECOVERY_PROTOCOL) return '请同时升级服务端插件和前端扩展';
     if (retry) return '请先处理上一条发送请求';
     if (recoveryRetry) return '上一操作结果未知，请先点击对应的“查询／重试”按钮';
@@ -316,7 +319,11 @@ function jobLabel(job) {
     if (job.action === 'edit') {
         return { queued:'编辑请求已入队', claimed:'电脑正在保存编辑', done:'电脑已保存楼层编辑', blocked:'编辑任务未执行', unknown:'编辑结果未知，请在电脑检查' }[job.state] ?? job.state;
     }
-    return CODES[job.state] ?? job.state;
+    return {
+        queued:'消息已排队，等待电脑接单', claimed:'电脑已接单，正在生成回复',
+        replied:'电脑已保存回复，等待配图', done:'电脑已保存回复和配图',
+        image_timeout:'电脑已保存回复，暂未看到配图',
+    }[job.state] ?? CODES[job.state] ?? job.state;
 }
 function resetDeleteConfirm() {
     if (confirmDeleteTimer) clearTimeout(confirmDeleteTimer);
@@ -447,11 +454,12 @@ async function submitRecovery(action, ref = recoveryTarget(action)?.ref, editTex
     return sendRecovery(pending, false);
 }
 async function queryRecovery() {
-    if (!recoveryRetry || sending || mode !== 'phone' || navigator.onLine === false || !sameChat(recoveryRetry.target, current())) return false;
+    if (!recoveryRetry || sending || mode !== 'phone' || phoneSync !== 'current' || document.hidden || navigator.onLine === false || !sameChat(recoveryRetry.target, current())) return false;
     return sendRecovery(recoveryRetry, true);
 }
 async function sendRecovery(pending, query) {
     recoveryRetry = pending;
+    abortPhoneTick();
     sending = true; update();
     const { action, ref, target, epoch, requestId } = pending;
     try {
@@ -481,7 +489,7 @@ async function sendRecovery(pending, query) {
         else log('REQUEST_RETRY', requestId.slice(0,8));
         log(latestError, requestId.slice(0,8), { http:e.http });
         notify(latestError, '操作未确认，请查看电脑实际状态', 'error');
-    } finally { sending = false; update(); }
+    } finally { sending = false; update(); requestTick(); }
     return false;
 }
 function settleDetailEdit(job) {
@@ -492,17 +500,29 @@ function settleDetailEdit(job) {
         mirrorNoticeToDetail();
     }
 }
+function phoneStatus(last, active) {
+    if (navigator.onLine === false) return '手机离线 · 保留当前画面和草稿';
+    if (phoneSync === 'stale') return '同步失败 · 保留上次画面';
+    if (phoneSync !== 'current') return '正在同步回复和电脑状态…';
+    if (sending) return '正在确认请求…';
+    if (retry || recoveryRetry) return '上一次请求尚未确认，请查询原请求';
+    if (active) return jobLabel(last);
+    const ready = observation?.ready ? '电脑可接单' : observation?.online ? '电脑在线，暂不能接单' : '等待电脑开启接单';
+    return last ? `${ready} · ${jobLabel(last)}` : ready;
+}
 function update() {
     const same = sameChat(pinned, current());
     composer.hidden = mode !== 'phone';
     stream.hidden = mode !== 'phone' || !same;
     const last = observation?.jobs?.at(-1);
     const active = ['queued','claimed','replied'].includes(last?.state);
-    const basis = !same ? '等待打开原测试聊天' : mode === 'worker' ?
-        (busy ? '电脑正在执行' : (deskReady(pinned) ? '电脑可接单' : '电脑在线，当前不能接单')) : observation?.ready ? '电脑可接单' : observation?.online ? '电脑在线，当前不能接单' : '等待电脑接单';
+    const basis = !same ? '等待打开原测试聊天' : mode === 'phone' ? phoneStatus(last, active) :
+        (busy ? '电脑正在执行' : (deskReady(pinned) ? '电脑可接单' : '电脑在线，当前不能接单'));
     setText(connected, mode === 'off' ? '未启用。请先打开已保存的单人测试聊天。' :
-        basis + (last ? ' · ' + jobLabel(last) : '') + (latestError ? ' · ' + (CODES[latestError] ?? latestError) : ''));
-    const disabled = sending || !!recoveryRetry || !same || !hasRendered || (retry === null && (!observation?.ready || active));
+        basis + (mode === 'worker' && last ? ' · ' + jobLabel(last) : '') +
+        (latestError && latestError !== 'OFFLINE' ? ' · ' + (CODES[latestError] ?? latestError) : ''));
+    const fresh = phoneSync === 'current' && !document.hidden && navigator.onLine !== false;
+    const disabled = !fresh || sending || !!recoveryRetry || !same || !hasRendered || (retry === null && (!observation?.ready || active));
     if (submit.disabled !== disabled) submit.disabled = disabled;
     setText(submit, retry ? '查询／重试原请求' : '发送到电脑');
     if (input.readOnly !== !!retry) input.readOnly = !!retry;
@@ -519,7 +539,7 @@ function update() {
     deleteReplyButton.title = reason;
     for (const button of [recoveryQuery, detailQuery]) {
         button.hidden = !recoveryRetry;
-        button.disabled = sending || !same || navigator.onLine === false;
+        button.disabled = !fresh || sending || !same;
     }
     detailEditor.readOnly = !!detailEditJob || recoveryRetry?.action === 'edit';
     for (const button of [detailSaveButton, detailDeleteButton, detailRollButton]) button.disabled = !!reason || !!detailEditJob;
@@ -530,7 +550,11 @@ function abortPhoneTick() {
     tickController?.abort();
 }
 function onPanelClose() {
-    if (mode === 'phone') abortPhoneTick();
+    if (mode === 'phone') {
+        abortPhoneTick();
+        phoneSync = 'pending';
+        update();
+    }
     if (logFrame) { cancelAnimationFrame(logFrame); logFrame = 0; }
 }
 function setRole(next) {
@@ -543,7 +567,7 @@ function setRole(next) {
     pinned = next === 'off' ? null : target;
     mode = next;
     closeFloorDetail();
-    observation = null; latestError = '';
+    observation = null; latestError = ''; phoneSync = 'pending'; announcedJob = '';
     recoveryRetry = null; resetDeleteConfirm();
     for (const view of visibleRows.values()) disposeView(view);
     visibleRows.clear();
@@ -564,22 +588,31 @@ async function submitMessage() {
         const text = input.value.trim();
         if (!text || /^[\t ]*\//m.test(text)) { log('INVALID_MESSAGE'); notify('INVALID_MESSAGE', '请输入非空纯文本，且不要以斜杠命令开头', 'error'); return; }
         if (!observation?.epoch) { notify('WORKER_NOT_READY', '尚未取得队列状态', 'error'); return; }
-        retry = { text, requestId: id(), epoch:observation.epoch };
+        retry = { text, requestId: id(), epoch:observation.epoch, startedAt: Date.now() };
     }
     const payload = retry;
+    abortPhoneTick();
     sending = true; update();
     try {
-        const job = await request('enqueue', pinned, payload);
+        if (Date.now() - payload.startedAt >= SEND_RETRY_MS) {
+            retry = null;
+            notify('VERIFY_LOCALLY', '原请求已超过补发时限，草稿仍在；请先检查电脑聊天', 'error');
+            return;
+        }
+        const { startedAt, ...body } = payload;
+        const job = await request('enqueue', pinned, body);
         observation = { ...observation, online:true, ready:false, jobs:[...(observation?.jobs ?? []).filter(j => j.id !== job.id), job] };
-        retry = null; input.value = ''; latestError = '';
-        showNotice('消息已入队，等待电脑接单', 'info', false, notice);
+        retry = null; latestError = '';
+        if (job.state !== 'blocked' && job.state !== 'unknown') input.value = '';
+        announcedJob = '';
+        announceJob(job);
     } catch (e) {
         latestError = errorCode(e);
         if (['WORKER_OFFLINE','WORKER_BUSY','WORKER_NOT_READY','QUEUE_RESET','INVALID_MESSAGE','TEST_QUEUE_LIMIT','REQUEST_CONFLICT'].includes(latestError)) retry = null;
         else log('REQUEST_RETRY', payload.requestId.slice(0,8));
         log(latestError, payload.requestId.slice(0,8), { http:e.http });
         notify(latestError, '请求未确认；如结果未知，请先到电脑检查', 'error');
-    } finally { sending = false; update(); }
+    } finally { sending = false; update(); requestTick(); }
 }
 function deskReady(target) {
     return mode === 'worker' && sameChat(target, current()) && !isGenerating() && !hasPendingFileAttachment() &&
@@ -1061,12 +1094,13 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
 async function tick() {
     if (tickRunning || mode === 'off') return;
     if (!sameChat(pinned, current())) {
+        if (mode === 'phone') phoneSync = 'pending';
         once(`switch:${revision}`,'WAIT_CONTEXT');
         update();
         return;
     }
     if (mode === 'phone') {
-        if (document.hidden || !panel.dialog.open) return;
+        if (document.hidden || !panel.dialog.open || sending) return;
         if (navigator.onLine === false) {
             if (latestError !== 'OFFLINE') {
                 latestError = 'OFFLINE';
@@ -1087,7 +1121,7 @@ async function tick() {
             if (g === revision) observation = await request('observe', target);
         } else {
             const data = await request('observe', target, {}, controller.signal);
-            if (g !== revision || controller.signal.aborted || mode !== 'phone') return;
+            if (g !== revision || controller.signal.aborted || mode !== 'phone' || !sameChat(target, current())) return;
             if (!data.epoch) throw Error('VERSION_MISMATCH');
             let reset = false;
             if (((retry && retry.epoch !== data.epoch) || (recoveryRetry && recoveryRetry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
@@ -1095,14 +1129,21 @@ async function tick() {
                 showNotice(codeText('QUEUE_RESET'), 'error', true, notice);
             }
             observation = data;
-            announceJob(data.jobs?.at(-1));
+            // A response may be lost after enqueue. Observe the exact original ID;
+            // an absent ID is not proof of failure and must never trigger a replay.
+            const receipt = retry && data.jobs?.find(job => job.id === retry.requestId && job.action === 'send');
+            if (receipt) {
+                retry = null;
+                if (receipt.state !== 'blocked' && receipt.state !== 'unknown') input.value = '';
+                announceJob(receipt);
+            } else if (!reset) announceJob(data.jobs?.at(-1));
             if (detailEditJob) settleDetailEdit(data.jobs?.find(job => job.id === detailEditJob));
             const nextGeneration = displayGeneration();
             const needSnapshot = !hasRendered || !data.chatVersion || data.chatVersion !== snapshotVersion;
             const needReformat = nextGeneration !== currentGeneration;
             if (needSnapshot) {
                 const snapshot = await readChat(target, controller.signal);
-                if (g !== revision || controller.signal.aborted || mode !== 'phone') return;
+                if (g !== revision || controller.signal.aborted || mode !== 'phone' || !sameChat(target, current())) return;
                 snapshotVersion = data.chatVersion ?? null;
                 showRows(snapshot, nextGeneration);
                 currentGeneration = nextGeneration;
@@ -1110,12 +1151,14 @@ async function tick() {
                 showRows(latestSnapshot, nextGeneration);
                 currentGeneration = nextGeneration;
             }
+            phoneSync = 'current';
             if (reset) { latestError = 'QUEUE_RESET'; return; }
         }
-        if (g === revision && latestError !== 'QUEUE_RESET') latestError = '';
+        if (g === revision) latestError = '';
     } catch (e) {
         if (e?.aborted || controller.signal.aborted) return;
         const code = errorCode(e);
+        if (g === revision && mode === 'phone') phoneSync = 'stale';
         if (g === revision && latestError !== code) {
             latestError = code; log(code,'',{ http:e.http });
             notify(code, '手机暂时无法取得电脑画面，保留上次有效内容', 'error');
@@ -1134,18 +1177,31 @@ function requestTick() {
     if (tickRunning) { refreshRequested = true; return; }
     void tick();
 }
+function resumePhone() {
+    if (mode !== 'phone' || document.hidden || !panel.dialog.open) return;
+    // Invalidate cached readiness immediately, before accepting another tap.
+    phoneSync = 'pending';
+    abortPhoneTick();
+    update();
+    requestTick();
+}
 update();
 setInterval(() => void tick(), 2200);
 document.addEventListener('visibilitychange', () => {
+    if (mode !== 'phone') return;
     if (document.hidden) {
-        if (mode === 'phone') abortPhoneTick();
+        abortPhoneTick();
+        phoneSync = 'pending';
+        update();
         return;
     }
-    if (mode === 'phone') requestTick();
+    resumePhone();
 });
+window.addEventListener('pageshow', event => { if (event.persisted) resumePhone(); });
 window.addEventListener('offline', () => {
     if (mode !== 'phone') return;
     abortPhoneTick();
+    phoneSync = 'pending';
     if (latestError !== 'OFFLINE') { latestError = 'OFFLINE'; log('OFFLINE','',{ scope:'phone_view' }); }
     showNotice(codeText('OFFLINE'), 'error', true, notice);
     update();
@@ -1155,5 +1211,5 @@ window.addEventListener('online', () => {
     if (['OFFLINE','API_UNREACHABLE','NETWORK_TIMEOUT'].includes(latestError)) latestError = '';
     log('ONLINE','',{ scope:'phone_view' });
     showNotice(codeText('ONLINE'), 'info', false, notice);
-    requestTick();
+    resumePhone();
 });

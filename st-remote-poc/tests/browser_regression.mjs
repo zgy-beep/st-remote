@@ -99,6 +99,7 @@ try {
 
         await phoneCtx.setOffline(true);
         await phone.waitForFunction(() => document.querySelector('.nvui-remote-state')?.textContent.includes('离线'), null, { timeout: 6000 });
+        assert.equal(await phone.locator('.nvui-remote-compose button').isDisabled(), true);
         const externalSend = await fetch(`${base}/test/send`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ value: '离线期间消息', mode: 'pc' }),
@@ -335,7 +336,80 @@ try {
         assert.deepEqual(errors, []);
         await context.close();
     }
-    console.log(JSON.stringify({ ok: true, covered: ['3-round-send-once', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
+    // C. Back to the same phone page: refresh before allowing writes, and recover
+    // the receipt of an already-accepted ordinary message without another enqueue.
+    {
+        const { child, base } = await startHost('mock-host.mjs', 18888);
+        hosts.push(child);
+        const phoneCtx = await browser.newContext({ viewport:{width:390,height:844}, isMobile:true, hasTouch:true });
+        const pcCtx = await browser.newContext();
+        const phone = await phoneCtx.newPage();
+        const pc = await pcCtx.newPage();
+        const errors = [];
+        watchErrors(phone, errors);
+        watchErrors(pc, errors);
+        await phone.addInitScript(() => {
+            let hidden = false;
+            Object.defineProperty(document, 'hidden', { get: () => hidden });
+            window.setMockHidden = value => { hidden = value; document.dispatchEvent(new Event('visibilitychange')); };
+        });
+        await openPanel(pc, base, 'pc');
+        await openPanel(phone, base, 'phone');
+        const submit = phone.locator('.nvui-remote-compose button');
+        const state = phone.locator('.nvui-remote-state');
+        const input = phone.getByRole('textbox', {name:'发给电脑酒馆'});
+        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-compose button').disabled);
+        const docId = await phone.evaluate(() => window.__samePage = crypto.randomUUID());
+        const ids = [];
+        let accepted;
+        const acceptedAtServer = new Promise(resolve => { accepted = resolve; });
+        await phone.route('**/api/plugins/st-remote-poc/enqueue', async route => {
+            ids.push(route.request().postDataJSON().requestId);
+            const response = await route.fetch();
+            if (!response.ok()) throw Error('test enqueue should be accepted');
+            accepted();
+            await route.abort('timedout');
+        });
+        await input.fill('锁屏前发送');
+        await submit.click();
+        await acceptedAtServer;
+        await phone.evaluate(() => window.setMockHidden(true));
+        await phoneCtx.setOffline(true);
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-state').textContent.includes('手机离线'));
+        assert.equal(await submit.isDisabled(), true);
+        await pc.waitForFunction(() => window.SillyTavern.getContext().chat.some(row => row.mes.includes('模拟回复 1')), null, {timeout:12000});
+        assert.equal(await input.inputValue(), '锁屏前发送');
+        const before = await (await fetch(base + '/test/count')).json();
+        assert.equal(before.sends, 1);
+        let release;
+        const hold = new Promise(resolve => { release = resolve; });
+        let observed;
+        const nextObserve = new Promise(resolve => { observed = resolve; });
+        let once = true;
+        await phone.route('**/api/plugins/st-remote-poc/observe', async route => {
+            if (once) { once = false; observed(); await hold; }
+            await route.continue();
+        });
+        await phoneCtx.setOffline(false);
+        await phone.evaluate(() => window.setMockHidden(false));
+        try {
+            await Promise.race([nextObserve, phone.waitForTimeout(1600).then(() => { throw Error('no immediate foreground observation'); })]);
+            assert.match(await state.innerText(), /正在同步/);
+            assert.equal(await submit.isDisabled(), true);
+            assert.equal(await input.inputValue(), '锁屏前发送');
+        } finally { release(); }
+        await phone.waitForFunction(() => [...document.querySelectorAll('.nvui-remote-message')].some(row => row.innerText.includes('模拟回复 1') && row.querySelector('img')?.naturalWidth),null,{timeout:14000});
+        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-compose button').disabled);
+        assert.equal(await submit.innerText(), '发送到电脑');
+        assert.equal(await input.inputValue(), '');
+        assert.equal(await phone.evaluate(() => window.__samePage), docId);
+        assert.equal((await (await fetch(base + '/test/count')).json()).sends, 1);
+        assert.equal(ids.length, 1);
+        assert.deepEqual(errors, []);
+        await phoneCtx.close();
+        await pcCtx.close();
+    }
+    console.log(JSON.stringify({ ok: true, covered: ['3-round-send-once', 'foreground-freshness-and-lost-send-receipt', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
 } finally {
     await browser.close();
     for (const child of hosts) child.kill();
