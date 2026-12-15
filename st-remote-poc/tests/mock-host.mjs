@@ -13,10 +13,33 @@ const chatFile = path.join(chatsRoot, 'poc', '测试.jsonl');
 const persist = () => fs.writeFileSync(chatFile, [{chat_metadata:{}},...chat].map(row=>JSON.stringify(row)).join('\n')+'\n');
 persist();
 const html=`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/ext/style.css"></head>
-<body><div id="extensions_settings2"></div><textarea id="send_textarea"></textarea><script type="module">
+<body><div id="chat"></div><div id="extensions_settings2"></div><textarea id="send_textarea"></textarea><script type="module">
 import {getChat} from '/script.js';
 let rows = await getChat(); let tab = new URLSearchParams(location.search).get('mode');
-window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png'}],characterId:0,chatId:'测试',chat:rows,onlineStatus:'okay',getRequestHeaders:()=>({'Content-Type':'application/json'})})};
+const nativeChat=document.querySelector('#chat');
+function renderNativeChat(){
+ nativeChat.replaceChildren();
+ rows.forEach((row,index)=>{
+  const el=document.createElement('div'); el.className='mes'; el.setAttribute('mesid',String(index));
+  const edit=document.createElement('button'); edit.className='mes_edit'; edit.textContent='edit';
+  edit.addEventListener('click',()=>{const ta=document.createElement('textarea');ta.id='curEditTextarea';ta.value=rows[index].mes;el.append(ta);});
+  const done=document.createElement('button'); done.className='mes_edit_done'; done.textContent='done';
+  done.addEventListener('click',async()=>{const ta=el.querySelector('#curEditTextarea');await fetch('/test/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({index,text:ta.value})});await refreshRows();});
+  el.append(edit,done); nativeChat.append(el);
+ });
+}
+const refreshRows=async()=>{ rows=await getChat(); renderNativeChat(); };
+const deleteMessage=async(index)=>{
+ await fetch('/test/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({index})});
+ await refreshRows();
+};
+const generate=async(type)=>{
+ await fetch('/test/roll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type})});
+ await refreshRows();
+};
+window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png'}],characterId:0,chatId:'测试',chat:rows,onlineStatus:'okay',getCurrentChatId:()=> '测试',deleteMessage,generate,getRequestHeaders:()=>({'Content-Type':'application/json'})})};
+window.__mockRefresh=refreshRows;
+renderNativeChat();
 await import('/ext/index.js');
 </script></body></html>`;
 const formatter=String.raw`
@@ -41,12 +64,12 @@ export async function sendTextareaMessage() {
 }
 `;
 const tag='<bbi_image>sample</bbi_image>';
-let sends=0, imageGets=0;
+let sends=0, rolls=0, deletes=0, edits=0, imageGets=0;
 const mockEngine=String.raw`export const regex_placement={USER_INPUT:1,AI_OUTPUT:2,SLASH_COMMAND:3}; export function getRegexedString(s){return String(s).replace(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi,'');} export function getRegexScripts(){return [];}`;
 http.createServer(async (req,res)=>{
  const url=new URL(req.url,'http://localhost');
  const json=(x)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(x));};
- if(routes.has(url.pathname) || url.pathname==='/test/send'){
+ if(routes.has(url.pathname) || ['/test/send','/test/delete','/test/roll','/test/edit'].includes(url.pathname)){
   let raw=''; for await(const chunk of req) raw+=chunk;
   const body=JSON.parse(raw||'{}');
   if(url.pathname==='/test/send'){
@@ -56,13 +79,35 @@ http.createServer(async (req,res)=>{
     chat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
     persist();
     setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist();},1300);
-   return json({ok:true});
-  }
+    return json({ok:true});
+   }
+   if(url.pathname==='/test/delete'){
+    if(!Number.isInteger(body.index)||body.index<0||body.index>=chat.length){res.statusCode=400;return json({error:'BAD_INDEX'});}
+    chat.splice(body.index,1); deletes++; persist(); return json({ok:true});
+   }
+   if(url.pathname==='/test/roll'){
+    rolls++;
+    let row=chat.at(-1);
+    if(row && !row.is_user){
+     row.swipe_id=(row.swipe_id??0)+1; row.mes='重 Roll 回复 '+rolls; row.send_date='r'+rolls; delete row.extra;
+    }else{
+     row={is_user:false,name:'测试角色',mes:'重 Roll 回复 '+rolls,send_date:'r'+rolls,swipe_id:0};
+     chat.push(row);
+    }
+    persist();
+    const target=row;
+    setTimeout(()=>{target.mes+=tag;target.extra={bbiImage:{[String(target.swipe_id??0)]:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist();},1300);
+    return json({ok:true});
+   }
+   if(url.pathname==='/test/edit'){
+    if(!Number.isInteger(body.index)||body.index<0||body.index>=chat.length||typeof body.text!=='string'){res.statusCode=400;return json({error:'BAD_EDIT'});}
+    chat[body.index].mes=body.text; edits++; persist(); return json({ok:true});
+   }
   res.status=(n)=>{res.statusCode=n;return res;};res.set=(...x)=>res.setHeader(...x);res.json=json;
   return routes.get(url.pathname)({user:{profile:{handle:'tester'},directories:{chats:chatsRoot}},body},res);
  }
  if(url.pathname==='/api/chats/get')return json([{chat_metadata:{}},...chat]);
- if(url.pathname==='/test/count')return json({sends});
+ if(url.pathname==='/test/count')return json({sends,rolls,deletes,edits});
  if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}
  if(url.pathname==='/script.js'){res.setHeader('Content-Type','text/javascript');return res.end(code);}
  if(url.pathname==='/lib.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const DOMPurify={sanitize:(s)=>s};');}

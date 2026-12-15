@@ -55,7 +55,7 @@ export function describeSnapshotMessage(rows, messageId, depths, fallbackName = 
  * result as text. If even filtering fails, keep a neutral per-message notice
  * rather than exposing raw content.
  */
-export function renderDisplayMessage(raw, message, { format, filterOnly }) {
+export function renderDisplayMessage(raw, message, { format, filterOnly, sanitize }) {
     try {
         const html = format(
             raw,
@@ -72,6 +72,15 @@ export function renderDisplayMessage(raw, message, { format, filterOnly }) {
         try {
             const filtered = filterOnly(raw, message);
             if (typeof filtered !== 'string') throw new Error('DISPLAY_FILTER_INVALID');
+            if (typeof sanitize === 'function') {
+                try {
+                    const html = sanitize(filtered);
+                    if (typeof html !== 'string') throw new Error('DISPLAY_SANITIZE_INVALID');
+                    return { mode: 'html', html, degraded: true, blocked: false };
+                } catch {
+                    return { mode: 'text', text: DISPLAY_BLOCKED_TEXT, degraded: true, blocked: true };
+                }
+            }
             return { mode: 'text', text: filtered.trim(), degraded: true, blocked: false };
         } catch {
             return { mode: 'text', text: DISPLAY_BLOCKED_TEXT, degraded: true, blocked: true };
