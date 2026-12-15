@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {makeRouter} from '../server/st-remote-poc.mjs';
 import {parseSnapshot,sameChat,hasNewReply,imagePaths} from '../extension/model.js';
+import {renderDisplayMessage,displaySignature,DISPLAY_BLOCKED_TEXT,snapshotDepthMap,describeSnapshotMessage,SNAPSHOT_PLACEMENT} from '../extension/display.js';
 
 function fixture() {
     const routes = new Map();
@@ -97,10 +99,129 @@ test('repository root manifest exposes installable extension entry points', () =
     const extensionDir = path.join(repoRoot, 'st-remote-poc', 'extension');
     const nestedManifest = JSON.parse(readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'));
     assert.equal(rootManifest.version, nestedManifest.version);
+    const runtime = readFileSync(path.join(extensionDir, 'index.js'), 'utf8');
+    assert.ok(runtime.includes(`version: '${rootManifest.version}'`));
+    assert.ok(runtime.includes(`version:'${rootManifest.version}'`));
     assert.equal(rootManifest.display_name, nestedManifest.display_name);
     assert.match(rootManifest.js, /^st-remote-poc\/extension\//);
     assert.match(rootManifest.css, /^st-remote-poc\/extension\//);
     assert.ok(existsSync(path.join(repoRoot, rootManifest.js)));
     assert.ok(existsSync(path.join(repoRoot, rootManifest.css)));
     assert.ok(existsSync(path.join(extensionDir, 'model.js')));
+});
+
+test('display uses the supplied native formatter and falls back without exposing raw html',()=>{
+    const message={name:'角色',isSystem:false,isUser:false,messageId:3};
+    let formattedRaw='';
+    const native=renderDisplayMessage('正文<secret>x</secret>',message,{
+        format:(raw,name,isSystem,isUser,messageId,overrides,isReasoning)=>{
+            formattedRaw=`${raw}|${name}|${isSystem}|${isUser}|${messageId}|${JSON.stringify(overrides)}|${isReasoning}`;
+            return '<p><strong>正文</strong></p>';
+        },
+        filterOnly:()=>{throw new Error('unused');},
+    });
+    assert.equal(native.mode,'html');
+    assert.equal(native.html,'<p><strong>正文</strong></p>');
+    assert.equal(formattedRaw,'正文<secret>x</secret>|角色|false|false|3|{}|false');
+
+    const filtered=renderDisplayMessage('正文<secret>x</secret>',message,{
+        format:()=>{throw new Error('formatter failed');},
+        filterOnly:()=> '正文  可见',
+    });
+    assert.deepEqual(filtered,{mode:'text',text:'正文  可见',degraded:true,blocked:false});
+
+    const blocked=renderDisplayMessage('正文<secret>x</secret>',message,{
+        format:()=>{throw new Error('formatter failed');},
+        filterOnly:()=>{throw new Error('filter failed');},
+    });
+    assert.equal(blocked.mode,'text');
+    assert.equal(blocked.text,DISPLAY_BLOCKED_TEXT);
+    assert.equal(blocked.blocked,true);
+    assert.ok(!blocked.text.includes('<secret>'));
+});
+
+test('display cache signature changes with raw content or display settings generation',()=>{
+    const message={name:'角色',isUser:false,isSystem:false,swipe:0,messageId:1};
+    assert.equal(displaySignature('a',message,'g1'),displaySignature('a',message,'g1'));
+    assert.notEqual(displaySignature('a',message,'g1'),displaySignature('b',message,'g1'));
+    assert.notEqual(displaySignature('a',message,'g1'),displaySignature('a',message,'g2'));
+    assert.equal(displaySignature('raw-secret',message,'g1').includes('raw-secret'),false);
+});
+
+test('snapshot message type/depth drive display metadata and cache signatures',()=>{
+    const rows=[
+        {name:'你',is_user:true,mes:'u'},
+        {name:'角色',is_user:false,mes:'old',swipe_id:0,extra:{}},
+        {name:'系统',is_system:true,mes:'s'},
+        {name:'角色',is_user:false,mes:'旁白',extra:{type:'narrator'}},
+        {name:'角色',is_user:false,mes:'latest',extra:{}},
+    ];
+    const depths=snapshotDepthMap(rows);
+    assert.deepEqual(depths,[3,2,null,1,0]);
+    assert.deepEqual(describeSnapshotMessage(rows,0,depths),{
+        messageId:0,name:'你',isUser:true,isSystem:false,isNarrator:false,
+        placement:SNAPSHOT_PLACEMENT.USER_INPUT,depth:3,swipe:0,extra:undefined,
+    });
+    const narrator=describeSnapshotMessage(rows,3,depths);
+    assert.equal(narrator.placement,SNAPSHOT_PLACEMENT.SLASH_COMMAND);
+    assert.equal(narrator.isNarrator,true);
+    assert.equal(narrator.depth,1);
+    const before=describeSnapshotMessage(rows,1,depths);
+    const beforeSig=displaySignature(rows[1].mes,before,'g1');
+    const appended=[
+        ...rows,
+        {name:'你',is_user:true,mes:'new-u'},
+        {name:'角色',is_user:false,mes:'new-a',extra:{}},
+    ];
+    const after=describeSnapshotMessage(appended,1,snapshotDepthMap(appended));
+    assert.equal(after.depth,4);
+    assert.notEqual(displaySignature(appended[1].mes,after,'g1'),beforeSig);
+    const typeChanged=describeSnapshotMessage([
+        ...rows.slice(0,1),
+        {...rows[1],extra:{type:'narrator'}},
+        ...rows.slice(2),
+    ],1,depths);
+    assert.notEqual(displaySignature(rows[1].mes,typeChanged,'g1'),beforeSig);
+});
+
+test('observe exposes a chat-file version that changes without waiting for expiry', (t) => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'st-remote-version-'));
+    t.after(() => rmSync(root, {recursive:true, force:true}));
+    mkdirSync(path.join(root, 'poc'), {recursive:true});
+    const file = path.join(root, 'poc', 'poc.jsonl');
+    writeFileSync(file, '{"chat_metadata":{}}\n{"mes":"one"}\n');
+    const routes = new Map();
+    makeRouter({post:(p,f)=>routes.set(p,f)});
+    function observe() {
+        let data;
+        const res = { set(){}, status(){return this;}, json(value){data=value;return this;} };
+        routes.get('/observe')({
+            user:{profile:{handle:'test'}, directories:{chats:root}},
+            body:{target:{avatar:'poc.png',chat:'poc'}},
+        }, res);
+        return data.chatVersion;
+    }
+    const first = observe();
+    assert.match(first, /^v1:/);
+    assert.equal(observe(), first);
+    writeFileSync(file, '{"chat_metadata":{}}\n{"mes":"one"}\n{"mes":"two"}\n');
+    const second = observe();
+    assert.match(second, /^v1:/);
+    assert.notEqual(second, first);
+});
+
+test('chat version rejects path traversal and absent directories',()=>{
+    const routes = new Map();
+    makeRouter({post:(p,f)=>routes.set(p,f)});
+    function observe(target, directories) {
+        let data;
+        routes.get('/observe')({
+            user:{profile:{handle:'test'}, ...(directories ? {directories} : {})},
+            body:{target},
+        }, { set(){}, status(){return this;}, json(value){data=value;} });
+        return data.chatVersion;
+    }
+    assert.equal(observe({avatar:'poc.png',chat:'poc'}), null);
+    assert.equal(observe({avatar:'../evil.png',chat:'poc'}, {chats:'/tmp/chats'}), null);
+    assert.equal(observe({avatar:'poc.png',chat:'../evil'}, {chats:'/tmp/chats'}), null);
 });

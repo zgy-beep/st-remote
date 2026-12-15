@@ -1,10 +1,17 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {makeRouter} from '../server/st-remote-poc.mjs';
 const routes = new Map();
 makeRouter({post:(p,cb)=>routes.set('/api/plugins/st-remote-poc'+p,cb)});
 const initial = {mes:'测试开场',name:'测试角色',is_user:false,send_date:'start'};
 const chat=[initial];
+const chatsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'st-remote-mock-'));
+fs.mkdirSync(path.join(chatsRoot, 'poc'), {recursive:true});
+const chatFile = path.join(chatsRoot, 'poc', '测试.jsonl');
+const persist = () => fs.writeFileSync(chatFile, [{chat_metadata:{}},...chat].map(row=>JSON.stringify(row)).join('\n')+'\n');
+persist();
 const html=`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/ext/style.css"></head>
 <body><div id="extensions_settings2"></div><textarea id="send_textarea"></textarea><script type="module">
 import {getChat} from '/script.js';
@@ -12,7 +19,13 @@ let rows = await getChat(); let tab = new URLSearchParams(location.search).get('
 window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png'}],characterId:0,chatId:'测试',chat:rows,onlineStatus:'okay',getRequestHeaders:()=>({'Content-Type':'application/json'})})};
 await import('/ext/index.js');
 </script></body></html>`;
-const code=`
+const formatter=String.raw`
+export const substituteParams=(value)=>value;
+export const systemUserName='SillyTavern System';
+function escapeDisplay(value){return String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+export const converter={makeHtml(mes){return '<p>'+escapeDisplay(String(mes).trim()).replace(/\n/g,'<br>')+'</p>';}};
+`;
+const code=formatter+`
 export const getChat=async()=> (await (await fetch('/api/chats/get',{method:'POST'})).json()).slice(1);
 let busy=false;
 export const isGenerating=()=>busy;
@@ -29,6 +42,7 @@ export async function sendTextareaMessage() {
 `;
 const tag='<bbi_image>sample</bbi_image>';
 let sends=0, imageGets=0;
+const mockEngine=String.raw`export const regex_placement={USER_INPUT:1,AI_OUTPUT:2,SLASH_COMMAND:3}; export function getRegexedString(s){return String(s).replace(/<bbi_image\b[^>]*>[\s\S]*?<\/bbi_image\s*>/gi,'');} export function getRegexScripts(){return [];}`;
 http.createServer(async (req,res)=>{
  const url=new URL(req.url,'http://localhost');
  const json=(x)=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(x));};
@@ -39,18 +53,24 @@ http.createServer(async (req,res)=>{
    if(body.mode!=='pc'){res.statusCode=400;return json({error:'WRONG_HOST'});}
    const n=++sends;
    chat.push({is_user:true,name:'你',mes:body.value,send_date:'u'+n});
-   chat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
-   setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};},1300);
+    chat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
+    persist();
+    setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist();},1300);
    return json({ok:true});
   }
   res.status=(n)=>{res.statusCode=n;return res;};res.set=(...x)=>res.setHeader(...x);res.json=json;
-  return routes.get(url.pathname)({user:{profile:{handle:'tester'}},body},res);
+  return routes.get(url.pathname)({user:{profile:{handle:'tester'},directories:{chats:chatsRoot}},body},res);
  }
  if(url.pathname==='/api/chats/get')return json([{chat_metadata:{}},...chat]);
  if(url.pathname==='/test/count')return json({sends});
  if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}
  if(url.pathname==='/script.js'){res.setHeader('Content-Type','text/javascript');return res.end(code);}
- if(url.pathname==='/scripts/chats.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const hasPendingFileAttachment=()=>false;');}
+ if(url.pathname==='/lib.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const DOMPurify={sanitize:(s)=>s};');}
+ if(url.pathname==='/scripts/chats.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const hasPendingFileAttachment=()=>false; export const encodeStyleTags=(s)=>s; export const decodeStyleTags=(s)=>s;');}
+ if(url.pathname==='/scripts/slash-commands.js'){res.setHeader('Content-Type','text/javascript');return res.end("export const COMMENT_NAME_DEFAULT='Note';");}
+ if(url.pathname==='/scripts/power-user.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const fixMarkdown=(s)=>s;');}
+ if(url.pathname==='/scripts/utils.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const canUseNegativeLookbehind=()=>true; export const escapeHtml=(s)=>String(s); export const escapeRegex=(s)=>String(s);');}
+ if(url.pathname==='/scripts/extensions/regex/engine.js'){res.setHeader('Content-Type','text/javascript');return res.end(mockEngine);}
  if(url.pathname==='/user/images/sample.png'){if(++imageGets===1){res.statusCode=404;return res.end();}res.setHeader('Content-Type','image/png');return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGZoAAAAASUVORK5CYII=','base64'));}
  if(url.pathname.startsWith('/ext/') && /^\/(?:ext)\/(?:[\w.-]+\/)*[\w.-]+$/.test(url.pathname) && !url.pathname.includes('..')){
   const p='extension/'+url.pathname.slice(5);

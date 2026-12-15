@@ -1,0 +1,220 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, '../..');
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'T:/Github/SillyTavern/Plugins/ui-kit/node_modules/playwright-core');
+const chromePath = process.env.CHROMIUM_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+
+async function startHost(script, port, extraEnv = {}) {
+    const child = spawn(process.execPath, [path.join(here, script)], {
+        cwd: path.join(repo, 'st-remote-poc'),
+        env: { ...process.env, ST_POC_TEST_PORT: String(port), ST_REMOTE_PERF_PORT: String(port), ST_REMOTE_EXT_ROOT: path.join(here, '../extension'), ...extraEnv },
+        stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const base = `http://127.0.0.1:${port}`;
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+        try {
+            const response = await fetch(`${base}/test/count`);
+            if (response.ok) return { child, base };
+            const control = await fetch(`${base}/__control/count`);
+            if (control.ok) return { child, base };
+        } catch {}
+        await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    child.kill();
+    throw new Error(`${script} start timeout`);
+}
+
+async function openPanel(page, base, mode) {
+    await page.goto(`${base}/?mode=${mode}`, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'st-remote · 跨设备遥控', exact: true }).click();
+    await page.getByRole('button', { name: mode === 'pc' ? '此页接单（电脑）' : '此页遥控（手机）', exact: true }).click();
+}
+
+function watchErrors(page, errors) {
+    page.on('pageerror', (error) => errors.push(String(error)));
+}
+
+const browser = await chromium.launch({ executablePath: chromePath, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+const hosts = [];
+try {
+    // A. 三轮双端闭环、草稿、切聊天、断网补齐和不重发。
+    {
+        const { child, base } = await startHost('mock-host.mjs', 18886);
+        hosts.push(child);
+        const errors = [];
+        const phoneCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+        const pcCtx = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+        const phone = await phoneCtx.newPage();
+        const pc = await pcCtx.newPage();
+        watchErrors(phone, errors);
+        watchErrors(pc, errors);
+        await openPanel(pc, base, 'pc');
+        await openPanel(phone, base, 'phone');
+        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-compose button')?.disabled, null, { timeout: 15000 });
+        await phone.evaluate(() => { window.__sameDocument = crypto.randomUUID(); });
+        const documentId = await phone.evaluate(() => window.__sameDocument);
+        const input = phone.getByRole('textbox', { name: '发给电脑酒馆' });
+
+        for (let round = 1; round <= 3; round++) {
+            await input.fill(`连续测试 ${round}`);
+            await phone.getByRole('button', { name: '发送到电脑', exact: true }).click();
+            await phone.waitForFunction(() => document.querySelector('.nvui-input')?.value === '', null, { timeout: 8000 });
+            await input.fill(`草稿保留 ${round}`);
+            const row = phone.locator('.nvui-remote-message').filter({ hasText: `模拟回复 ${round}` }).first();
+            await row.waitFor({ state: 'visible', timeout: 15000 });
+            await phone.waitForFunction((index) => {
+                const rows = Array.from(document.querySelectorAll('.nvui-remote-message'));
+                const target = rows.find((item) => item.textContent.includes(`模拟回复 ${index}`));
+                return target?.querySelector('.nvui-remote-image')?.naturalWidth > 0;
+            }, round, { timeout: 18000 });
+            assert.equal(await input.inputValue(), `草稿保留 ${round}`);
+            const streamHtml = await phone.locator('.nvui-remote-stream').evaluate((el) => el.innerHTML);
+            const streamText = await phone.locator('.nvui-remote-stream').innerText();
+            assert.ok(!streamHtml.includes('bbi_image'));
+            assert.ok(!streamText.includes('<bbi_image'));
+            assert.ok(!streamHtml.includes('title="') || !streamHtml.match(/title="[^"]*sample/i));
+        }
+        assert.equal(await phone.evaluate(() => window.__sameDocument), documentId);
+        assert.equal((await (await phone.request.get(`${base}/test/count`)).json()).sends, 3);
+
+        await input.fill('切聊天时保留');
+        await phone.evaluate(() => {
+            const original = window.SillyTavern.getContext;
+            window.__originalContext = original;
+            window.SillyTavern.getContext = () => ({ ...original(), chatId: '另一个聊天', getCurrentChatId: () => '另一个聊天' });
+        });
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-state')?.textContent.includes('等待打开原测试聊天'), null, { timeout: 6000 });
+        assert.equal(await phone.locator('.nvui-remote-stream').isHidden(), true);
+        await phone.evaluate(() => { window.SillyTavern.getContext = window.__originalContext; });
+        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.hidden, null, { timeout: 6000 });
+        assert.equal(await input.inputValue(), '切聊天时保留');
+
+        await phoneCtx.setOffline(true);
+        await phone.waitForFunction(() => document.querySelector('.nvui-remote-state')?.textContent.includes('离线'), null, { timeout: 6000 });
+        const externalSend = await fetch(`${base}/test/send`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ value: '离线期间消息', mode: 'pc' }),
+        });
+        assert.equal(externalSend.status, 200);
+        await phone.waitForTimeout(1800);
+        assert.equal((await (await fetch(`${base}/test/count`)).json()).sends, 4);
+        await phoneCtx.setOffline(false);
+        const offlineReply = phone.locator('.nvui-remote-message').filter({ hasText: '模拟回复 4' }).first();
+        await offlineReply.waitFor({ state: 'visible', timeout: 12000 });
+        await phone.waitForFunction(() => Array.from(document.querySelectorAll('.nvui-remote-message')).some((row) => row.textContent.includes('模拟回复 4') && row.querySelector('img')?.naturalWidth > 0), null, { timeout: 12000 });
+        assert.equal(await input.inputValue(), '切聊天时保留');
+        assert.equal((await (await fetch(`${base}/test/count`)).json()).sends, 4, 'reconnect must not replay an enqueue');
+
+        await phone.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).click();
+        const diagnostics = await phone.locator('.nvui-remote-logs').innerText();
+        for (const forbidden of ['连续测试', '离线期间消息', '草稿保留', 'sample.png']) assert.ok(!diagnostics.includes(forbidden));
+        assert.deepEqual(errors, []);
+        await phoneCtx.close();
+        await pcCtx.close();
+    }
+
+    // B. 长聊天/多图：旧图按需、晚到旧图只改对应楼层，向上阅读和贴底跟随。
+    {
+        const { child, base } = await startHost('perf-host.mjs', 18887);
+        hosts.push(child);
+        await fetch(`${base}/__control/remove-old-image`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+        const errors = [];
+        const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+        const page = await context.newPage();
+        watchErrors(page, errors);
+        await openPanel(page, base, 'phone');
+        await page.waitForFunction(() => document.querySelectorAll('.nvui-remote-message').length === 30, null, { timeout: 15000 });
+        await page.waitForTimeout(500);
+        const initial = await page.evaluate(() => ({
+            loaded: Array.from(document.querySelectorAll('.nvui-remote-image')).filter((img) => img.naturalWidth > 0).length,
+            totalImages: document.querySelectorAll('.nvui-remote-image').length,
+            bodyLeaks: document.body.innerText.includes('隐藏的内部备注') || document.body.innerText.includes('不应显示'),
+        }));
+        assert.ok(initial.loaded <= 6, JSON.stringify(initial));
+        assert.equal(initial.bodyLeaks, false);
+
+        const historyRow = page.locator('.nvui-remote-message').filter({ hasText: '第 60 轮回复' }).first();
+        await historyRow.evaluate((el) => { el.scrollIntoView({ block: 'end' }); el.__historyMark = 'kept'; });
+        await page.waitForTimeout(150);
+        const beforeLate = await page.evaluate(() => {
+            const stream = document.querySelector('.nvui-remote-stream');
+            const row = Array.from(document.querySelectorAll('.nvui-remote-message')).find((el) => el.textContent.includes('第 60 轮回复'));
+            window.__scrollRow = row;
+            window.__mutationProbe = { articlesAdded: 0 };
+            new MutationObserver((records) => {
+                for (const record of records) for (const node of record.addedNodes) {
+                    if (node.nodeType === 1 && node.matches?.('.nvui-remote-message')) window.__mutationProbe.articlesAdded++;
+                }
+            }).observe(stream, { childList: true, subtree: true });
+            return { top: row.getBoundingClientRect().top - stream.getBoundingClientRect().top, scrollTop: stream.scrollTop };
+        });
+        await fetch(`${base}/__control/add-old-image`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+        await page.waitForFunction(() => {
+            const row = Array.from(document.querySelectorAll('.nvui-remote-message')).find((el) => el.textContent.includes('第 60 轮回复'));
+            const images = Array.from(row?.querySelectorAll('.nvui-remote-image') || []);
+            return images.length === 2 && images.some((img) => img.naturalWidth > 0);
+        }, null, { timeout: 12000 });
+        const afterLate = await page.evaluate(() => {
+            const stream = document.querySelector('.nvui-remote-stream');
+            const row = window.__scrollRow;
+            return {
+                top: row.getBoundingClientRect().top - stream.getBoundingClientRect().top,
+                connected: row.isConnected && row.__historyMark === 'kept',
+                articlesAdded: window.__mutationProbe.articlesAdded,
+                loaded: Array.from(document.querySelectorAll('.nvui-remote-image')).filter((img) => img.naturalWidth > 0).length,
+                totalImages: document.querySelectorAll('.nvui-remote-image').length,
+            };
+        });
+        assert.ok(Math.abs(afterLate.top - beforeLate.top) <= 1.5, JSON.stringify({ beforeLate, afterLate }));
+        assert.equal(afterLate.connected, true);
+        assert.equal(afterLate.articlesAdded, 0, 'late old image must update only its floor');
+        assert.ok(afterLate.loaded < afterLate.totalImages, JSON.stringify(afterLate));
+
+        await fetch(`${base}/__control/append-reply`, { method: 'POST', body: JSON.stringify({ n: 2 }), headers: { 'Content-Type': 'application/json' } });
+        await page.waitForFunction(() => document.body.innerText.includes('性能追加回复 2'), null, { timeout: 12000 });
+        const afterAppendAway = await page.evaluate(() => {
+            const stream = document.querySelector('.nvui-remote-stream');
+            const row = window.__scrollRow;
+            return {
+                top: row.getBoundingClientRect().top - stream.getBoundingClientRect().top,
+                connected: row.isConnected && row.__historyMark === 'kept',
+                distanceBottom: stream.scrollHeight - stream.clientHeight - stream.scrollTop,
+            };
+        });
+        assert.ok(Math.abs(afterAppendAway.top - beforeLate.top) <= 1.5, JSON.stringify({ beforeLate, afterAppendAway }));
+        assert.equal(afterAppendAway.connected, true);
+        assert.ok(afterAppendAway.distanceBottom > 80);
+
+        await page.evaluate(() => { const stream = document.querySelector('.nvui-remote-stream'); stream.scrollTop = stream.scrollHeight; });
+        await page.waitForTimeout(100);
+        await fetch(`${base}/__control/append-reply`, { method: 'POST', body: JSON.stringify({ n: 3 }), headers: { 'Content-Type': 'application/json' } });
+        await page.waitForFunction(() => document.body.innerText.includes('性能追加回复 3'), null, { timeout: 12000 });
+        const afterAppendBottom = await page.evaluate(() => {
+            const stream = document.querySelector('.nvui-remote-stream');
+            return stream.scrollHeight - stream.clientHeight - stream.scrollTop;
+        });
+        assert.ok(afterAppendBottom < 80, `expected follow bottom, distance=${afterAppendBottom}`);
+
+        for (let i = 0; i < 24; i++) {
+            await page.evaluate((step) => {
+                const stream = document.querySelector('.nvui-remote-stream');
+                stream.scrollTop = step % 2 ? stream.scrollHeight : 0;
+            }, i);
+            await page.waitForTimeout(18);
+        }
+        assert.deepEqual(errors, []);
+        await context.close();
+    }
+    console.log(JSON.stringify({ ok: true, covered: ['3-round-send-once', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
+} finally {
+    await browser.close();
+    for (const child of hosts) child.kill();
+}

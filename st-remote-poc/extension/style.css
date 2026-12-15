@@ -7,8 +7,21 @@
 .nvui-remote-actions[hidden],.nvui-remote-stream[hidden] {display:none;}
 .nvui-remote-compose .nvui-input {flex:1 0 100%;resize:vertical;}
 .nvui-remote-stream,.nvui-remote-logs {max-block-size:43dvh;overflow:auto;overscroll-behavior:contain;}
+.nvui-remote-chatpane.is-active {display:flex;flex:1 1 auto;flex-direction:column;block-size:100%;min-block-size:0;}
+.nvui-panel-body:has(.nvui-remote-chatpane.is-active) {display:flex;overflow:hidden;}
+.nvui-remote-chatpane.is-active > .nvui-remote-stream {flex:1 1 auto;min-block-size:0;max-block-size:none;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;overflow-anchor:none;}
 .nvui-remote-message {padding:var(--nvui-space-2) 0;overflow-wrap:anywhere;}
-.nvui-remote-message p,.nvui-remote-logs {white-space:pre-wrap;overflow-wrap:anywhere;}
-.nvui-remote-image {max-inline-size:100%;max-block-size:55dvh;object-fit:contain;display:block;border-radius:var(--nvui-radius);}
-.nvui-remote-picture {margin-block: var(--nvui-space-2);}
+.nvui-remote-logs {white-space:pre-wrap;overflow-wrap:anywhere;}
+.nvui-remote-message-text {min-width:0;overflow-wrap:anywhere;}
+.nvui-remote-message-text--text {white-space:pre-wrap;}
+.nvui-remote-message-text > :first-child {margin-block-start:0;}
+.nvui-remote-message-text > :last-child {margin-block-end:0;}
+.nvui-remote-message-text :where(p,li,blockquote) {white-space:pre-wrap;}
+.nvui-remote-message-text :where(h1,h2,h3,h4,pre,blockquote,table) {max-inline-size:100%;}
+.nvui-remote-message-text pre {white-space:pre-wrap;overflow-x:auto;}
+.nvui-remote-message-text img {max-inline-size:100%;block-size:auto;}
+.nvui-remote-picture {--st-remote-ratio:.75;margin-block:var(--nvui-space-2);}
+.nvui-remote-picture-frame {inline-size:min(100%,calc(55dvh * var(--st-remote-ratio)));aspect-ratio:var(--st-remote-ratio);max-inline-size:100%;overflow:hidden;border-radius:var(--nvui-radius);}
+.nvui-remote-image {inline-size:100%;block-size:100%;max-inline-size:100%;max-block-size:55dvh;object-fit:contain;display:block;}
+.nvui-remote-picture-state {display:block;margin-block-start:var(--nvui-space-1);}
 .nvui-remote-picture .nvui-btn[hidden] {display:none;}

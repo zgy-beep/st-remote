@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const info = {
     id: 'st-remote-poc', name: 'st-remote',
@@ -15,6 +17,25 @@ function targetKey(target) {
     const good = (s) => typeof s === 'string' && s.trim() && s.length <= 250 && !/[\x00-\x1f\x7f]/.test(s);
     if (!target || !good(target.avatar) || !good(target.chat)) return null;
     return JSON.stringify([target.avatar, target.chat]);
+}
+function chatVersion(target, user) {
+    const chats = user?.directories?.chats;
+    if (typeof chats !== 'string' || !chats) return null;
+    const dirName = String(target.avatar).replace(/\.png$/i, '');
+    const chatName = String(target.chat);
+    const badName = /[<>:"/\\|?*\x00-\x1f\x7f]/;
+    if (!dirName || dirName === '.' || dirName === '..' || badName.test(dirName) || badName.test(chatName)) return null;
+    try {
+        const root = path.resolve(chats);
+        const dir = path.resolve(root, dirName);
+        const file = path.resolve(dir, `${chatName}.jsonl`);
+        if (!dir.startsWith(root + path.sep) || !file.startsWith(dir + path.sep)) return null;
+        const stat = fs.statSync(file);
+        if (!stat.isFile()) return null;
+        return `v1:${stat.size}:${Math.trunc(stat.mtimeMs)}:${Math.trunc(stat.ctimeMs)}`;
+    } catch {
+        return null;
+    }
 }
 const safe = ({ id, state, created, updated, reason, steps }) => ({ id, state, created, updated, reason, steps });
 
@@ -38,7 +59,7 @@ export function makeRouter(router, now = Date.now) {
         const body = req.body ?? {};
         const key = targetKey(body.target);
         if (!key) return res.status(400).json({ error: 'UNSUPPORTED_CHAT' });
-        return fn({ u, body, key, t, res });
+        return fn({ u, body, key, t, res, user: req.user });
     };
     function mark(job, state, reason, t) {
         Object.assign(job, { state, updated: t, reason });
@@ -48,10 +69,10 @@ export function makeRouter(router, now = Date.now) {
     const live = (u, t) => u.worker && t - u.worker.time < HEARTBEAT_MS;
     const active = (u) => [...u.jobs.values()].find(j => ['queued', 'claimed', 'replied'].includes(j.state));
 
-    router.post('/observe', route(({ u, key, t, res }) => {
+    router.post('/observe', route(({ u, body, key, t, res, user }) => {
         const jobs = [...u.jobs.values()].filter(j => j.key === key).slice(-12).map(safe);
         const online = !!(live(u,t) && u.worker.key === key);
-        return res.json({ epoch, online, ready: online && u.worker.ready && !active(u), jobs });
+        return res.json({ epoch, online, ready: online && u.worker.ready && !active(u), jobs, chatVersion: chatVersion(body.target, user) });
     }));
     router.post('/enqueue', route(({ u, body, key, t, res }) => {
         if (body.epoch !== epoch) return res.status(409).json({ error: 'QUEUE_RESET' });

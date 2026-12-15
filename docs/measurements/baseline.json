@@ -1,0 +1,537 @@
+{
+  "capturedAt": "2026-12-15T04:30:12.455Z",
+  "fixture": "st-remote-long-multimage-v1",
+  "environment": {
+    "browser": "Google Chrome (headless via Playwright)",
+    "version": "158.0.8127.108",
+    "viewport": "390x844 DPR2 touch",
+    "cpuThrottle": 4,
+    "base": "http://127.0.0.1:18977"
+  },
+  "phases": {
+    "open": {
+      "elapsedMs": 2416.8,
+      "requests": 32,
+      "requestsByEndpoint": {
+        "observe": 1,
+        "chats/get": 1,
+        "images": 30
+      },
+      "resources": {
+        "observe": {
+          "requests": 1,
+          "transferBytes": 441,
+          "encodedBytes": 141,
+          "decodedBytes": 141
+        },
+        "chats/get": {
+          "requests": 1,
+          "transferBytes": 395559,
+          "encodedBytes": 395259,
+          "decodedBytes": 395259
+        },
+        "images": {
+          "requests": 30,
+          "transferBytes": 48389109,
+          "encodedBytes": 48380109,
+          "decodedBytes": 48380109
+        }
+      },
+      "networkResources": {
+        "observe": {
+          "requests": 1,
+          "transferBytes": 322
+        },
+        "chats/get": {
+          "requests": 1,
+          "transferBytes": 395418
+        },
+        "images": {
+          "requests": 30,
+          "transferBytes": 48385839
+        }
+      },
+      "totalTransferBytes": 48781579,
+      "totalDecodedBytes": 48775509,
+      "longTasks": {
+        "count": 1,
+        "totalMs": 129,
+        "maxMs": 129
+      },
+      "longTaskEntries": [
+        {
+          "startAfterPhaseMs": 1534.7,
+          "durationMs": 129
+        }
+      ],
+      "frames": {
+        "count": 106,
+        "p50ms": 17.4,
+        "p95ms": 18.9,
+        "maxMs": 213.8,
+        "over25ms": 5,
+        "over50ms": 4
+      },
+      "domMutations": {
+        "childList": 60,
+        "characterData": 0,
+        "addedNodes": 30,
+        "removedNodes": 30
+      },
+      "cpuProfileTop": [
+        {
+          "name": "(idle) @ (native):0",
+          "selfMs": 1728.48
+        },
+        {
+          "name": "(program) @ (native):0",
+          "selfMs": 521.1
+        },
+        {
+          "name": "showRows @ http://127.0.0.1:18977/ext/index.js:314",
+          "selfMs": 74.04
+        },
+        {
+          "name": "(anonymous) @ http://127.0.0.1:18977/ext/index.js:135",
+          "selfMs": 29.58
+        },
+        {
+          "name": "fetch @ (native):0",
+          "selfMs": 3.23
+        },
+        {
+          "name": "(anonymous) @ (native):0",
+          "selfMs": 3.11
+        },
+        {
+          "name": "imagePaths @ http://127.0.0.1:18977/ext/model.js:8",
+          "selfMs": 2.84
+        },
+        {
+          "name": "load @ http://127.0.0.1:18977/ext/index.js:285",
+          "selfMs": 2.61
+        },
+        {
+          "name": "parseEvaluationResultValue @ (native):120",
+          "selfMs": 1.69
+        },
+        {
+          "name": "listener @ (native):7932",
+          "selfMs": 1.67
+        },
+        {
+          "name": "diagnostic @ http://127.0.0.1:18977/ext/index.js:131",
+          "selfMs": 1.6
+        },
+        {
+          "name": "getTextAlternativeInternal @ (native):3875",
+          "selfMs": 1.59
+        }
+      ]
+    },
+    "idlePolling": {
+      "elapsedMs": 9055.7,
+      "requests": 8,
+      "requestsByEndpoint": {
+        "observe": 4,
+        "chats/get": 4
+      },
+      "resources": {
+        "observe": {
+          "requests": 4,
+          "transferBytes": 1764,
+          "encodedBytes": 564,
+          "decodedBytes": 564
+        },
+        "chats/get": {
+          "requests": 4,
+          "transferBytes": 1582236,
+          "encodedBytes": 1581036,
+          "decodedBytes": 1581036
+        }
+      },
+      "networkResources": {
+        "observe": {
+          "requests": 4,
+          "transferBytes": 1288
+        },
+        "chats/get": {
+          "requests": 4,
+          "transferBytes": 1581672
+        }
+      },
+      "totalTransferBytes": 1582960,
+      "totalDecodedBytes": 1581600,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "longTaskEntries": [],
+      "frames": {
+        "count": 509,
+        "p50ms": 17.6,
+        "p95ms": 18.7,
+        "maxMs": 18.8,
+        "over25ms": 0,
+        "over50ms": 0
+      },
+      "domMutations": {
+        "childList": 0,
+        "characterData": 0,
+        "addedNodes": 0,
+        "removedNodes": 0
+      },
+      "cpuProfileTop": [
+        {
+          "name": "(idle) @ (native):0",
+          "selfMs": 8897.54
+        },
+        {
+          "name": "(program) @ (native):0",
+          "selfMs": 118
+        },
+        {
+          "name": "fetch @ (native):0",
+          "selfMs": 9.37
+        },
+        {
+          "name": "(garbage collector) @ (native):0",
+          "selfMs": 6.15
+        },
+        {
+          "name": "(anonymous) @ http://127.0.0.1:18977/ext/index.js:316",
+          "selfMs": 3.09
+        },
+        {
+          "name": "URL @ (native):0",
+          "selfMs": 1.63
+        },
+        {
+          "name": "imagePaths @ http://127.0.0.1:18977/ext/model.js:8",
+          "selfMs": 1.57
+        },
+        {
+          "name": "renderLog @ http://127.0.0.1:18977/ext/index.js:137",
+          "selfMs": 1.57
+        },
+        {
+          "name": "showRows @ http://127.0.0.1:18977/ext/index.js:314",
+          "selfMs": 1.55
+        },
+        {
+          "name": "tick @ (native):4",
+          "selfMs": 1.05
+        }
+      ]
+    },
+    "continuousScroll": {
+      "elapsedMs": 14783.3,
+      "requests": 14,
+      "requestsByEndpoint": {
+        "observe": 7,
+        "chats/get": 7
+      },
+      "resources": {
+        "observe": {
+          "requests": 7,
+          "transferBytes": 3087,
+          "encodedBytes": 987,
+          "decodedBytes": 987
+        },
+        "chats/get": {
+          "requests": 7,
+          "transferBytes": 2768913,
+          "encodedBytes": 2766813,
+          "decodedBytes": 2766813
+        }
+      },
+      "networkResources": {
+        "observe": {
+          "requests": 7,
+          "transferBytes": 2254
+        },
+        "chats/get": {
+          "requests": 7,
+          "transferBytes": 2767926
+        }
+      },
+      "totalTransferBytes": 2770180,
+      "totalDecodedBytes": 2767800,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "longTaskEntries": [],
+      "frames": {
+        "count": 829,
+        "p50ms": 17.6,
+        "p95ms": 18.7,
+        "maxMs": 18.9,
+        "over25ms": 0,
+        "over50ms": 0
+      },
+      "domMutations": {
+        "childList": 0,
+        "characterData": 0,
+        "addedNodes": 0,
+        "removedNodes": 0
+      },
+      "cpuProfileTop": [
+        {
+          "name": "(idle) @ (native):0",
+          "selfMs": 14507.15
+        },
+        {
+          "name": "(program) @ (native):0",
+          "selfMs": 213.61
+        },
+        {
+          "name": "fetch @ (native):0",
+          "selfMs": 18.66
+        },
+        {
+          "name": "imagePaths @ http://127.0.0.1:18977/ext/model.js:8",
+          "selfMs": 6.19
+        },
+        {
+          "name": "(garbage collector) @ (native):0",
+          "selfMs": 6.1
+        },
+        {
+          "name": "showRows @ http://127.0.0.1:18977/ext/index.js:314",
+          "selfMs": 6.09
+        },
+        {
+          "name": "update @ http://127.0.0.1:18977/ext/index.js:152",
+          "selfMs": 3.15
+        },
+        {
+          "name": "json @ (native):0",
+          "selfMs": 1.58
+        },
+        {
+          "name": "(anonymous) @ (native):0",
+          "selfMs": 1.55
+        },
+        {
+          "name": "URL @ (native):0",
+          "selfMs": 1.54
+        },
+        {
+          "name": "getCurrentChatId @ http://127.0.0.1:18977/?mode=phone:4",
+          "selfMs": 1.51
+        },
+        {
+          "name": "requestAnimationFrame @ (native):0",
+          "selfMs": 1.5
+        }
+      ]
+    },
+    "replyVisibleMs": 877,
+    "replyArrival": {
+      "elapsedMs": 1181.7,
+      "requests": 2,
+      "requestsByEndpoint": {
+        "observe": 1,
+        "chats/get": 1
+      },
+      "resources": {
+        "observe": {
+          "requests": 1,
+          "transferBytes": 441,
+          "encodedBytes": 141,
+          "decodedBytes": 141
+        },
+        "chats/get": {
+          "requests": 1,
+          "transferBytes": 401257,
+          "encodedBytes": 400957,
+          "decodedBytes": 400957
+        }
+      },
+      "networkResources": {
+        "observe": {
+          "requests": 1,
+          "transferBytes": 322
+        },
+        "chats/get": {
+          "requests": 1,
+          "transferBytes": 401116
+        }
+      },
+      "totalTransferBytes": 401438,
+      "totalDecodedBytes": 401098,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "longTaskEntries": [],
+      "frames": {
+        "count": 66,
+        "p50ms": 17.5,
+        "p95ms": 18.7,
+        "maxMs": 18.8,
+        "over25ms": 0,
+        "over50ms": 0
+      },
+      "domMutations": {
+        "childList": 4,
+        "characterData": 0,
+        "addedNodes": 2,
+        "removedNodes": 2
+      },
+      "cpuProfileTop": [
+        {
+          "name": "(idle) @ (native):0",
+          "selfMs": 1086.6
+        },
+        {
+          "name": "(program) @ (native):0",
+          "selfMs": 67.33
+        },
+        {
+          "name": "showRows @ http://127.0.0.1:18977/ext/index.js:314",
+          "selfMs": 8.22
+        },
+        {
+          "name": "(anonymous) @ (native):1",
+          "selfMs": 4.29
+        },
+        {
+          "name": "fetch @ (native):0",
+          "selfMs": 3.12
+        },
+        {
+          "name": "parseSnapshot @ http://127.0.0.1:18977/ext/model.js:2",
+          "selfMs": 1.08
+        },
+        {
+          "name": "imagePaths @ http://127.0.0.1:18977/ext/model.js:8",
+          "selfMs": 0.98
+        },
+        {
+          "name": "(anonymous) @ http://127.0.0.1:18977/ext/index.js:316",
+          "selfMs": 0.45
+        }
+      ]
+    },
+    "imageVisibleMs": 1917,
+    "imageArrival": {
+      "elapsedMs": 2233,
+      "requests": 3,
+      "requestsByEndpoint": {
+        "observe": 1,
+        "chats/get": 1,
+        "images": 1
+      },
+      "resources": {
+        "observe": {
+          "requests": 1,
+          "transferBytes": 441,
+          "encodedBytes": 141,
+          "decodedBytes": 141
+        },
+        "chats/get": {
+          "requests": 1,
+          "transferBytes": 401484,
+          "encodedBytes": 401184,
+          "decodedBytes": 401184
+        },
+        "images": {
+          "requests": 1,
+          "transferBytes": 1613048,
+          "encodedBytes": 1612748,
+          "decodedBytes": 1612748
+        }
+      },
+      "networkResources": {
+        "observe": {
+          "requests": 1,
+          "transferBytes": 322
+        },
+        "chats/get": {
+          "requests": 1,
+          "transferBytes": 401343
+        },
+        "images": {
+          "requests": 1,
+          "transferBytes": 1612939
+        }
+      },
+      "totalTransferBytes": 2014604,
+      "totalDecodedBytes": 2014073,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "longTaskEntries": [],
+      "frames": {
+        "count": 125,
+        "p50ms": 17.5,
+        "p95ms": 18.7,
+        "maxMs": 35.2,
+        "over25ms": 1,
+        "over50ms": 0
+      },
+      "domMutations": {
+        "childList": 2,
+        "characterData": 0,
+        "addedNodes": 1,
+        "removedNodes": 1
+      },
+      "cpuProfileTop": [
+        {
+          "name": "(idle) @ (native):0",
+          "selfMs": 2073.7
+        },
+        {
+          "name": "(program) @ (native):0",
+          "selfMs": 90.85
+        },
+        {
+          "name": "(garbage collector) @ (native):0",
+          "selfMs": 47.03
+        },
+        {
+          "name": "(anonymous) @ (native):1",
+          "selfMs": 3.49
+        },
+        {
+          "name": "parseSnapshot @ http://127.0.0.1:18977/ext/model.js:2",
+          "selfMs": 1.56
+        },
+        {
+          "name": "showRows @ http://127.0.0.1:18977/ext/index.js:314",
+          "selfMs": 1.56
+        },
+        {
+          "name": "requestAnimationFrame @ (native):0",
+          "selfMs": 1.55
+        },
+        {
+          "name": "fetch @ (native):0",
+          "selfMs": 1.54
+        },
+        {
+          "name": "(anonymous) @ http://127.0.0.1:18977/ext/index.js:316",
+          "selfMs": 1.5
+        }
+      ]
+    }
+  },
+  "errors": [],
+  "finalState": {
+    "messages": 30,
+    "images": 29,
+    "loadedImages": 29,
+    "streamClientHeight": 363,
+    "streamScrollHeight": 37398,
+    "panelBodyClientHeight": 667,
+    "leakedSecret": true,
+    "logTextHasSecret": false
+  }
+}
