@@ -1,0 +1,16 @@
+.nvui-remote-reader-details {flex-shrink:0;}
+.nvui-remote-reader-summary {
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;
+    color:var(--nvui-text);padding-block:var(--nvui-space-2);
+}
+.nvui-remote-reader-details[open] .nvui-remote-reader-summary {margin-block-end:var(--nvui-space-1);}
+.nvui-remote-chatpane > .nvui-remote-compose {flex-shrink:0;margin-block-end:0;}
+.nvui-remote-chatpane:has(> .nvui-remote-compose:not([hidden])) {position:relative;}
+.nvui-remote-chatpane > .nvui-remote-new-content {
+    position:absolute;inset-inline-end:var(--nvui-space-2);inset-block-end:var(--st-reader-bottom, 9rem);
+    z-index:2;background:var(--nvui-bg);border:1px solid var(--nvui-accent);
+}
+.nvui-remote-new-content[hidden] {display:none;}
+@media (max-width:600px) {
+    .nvui-remote-chatpane > .nvui-remote-compose .nvui-input {resize:none;}
+}

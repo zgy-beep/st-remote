@@ -12,7 +12,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.11';
+const VERSION = '0.1.12';
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
     GENERATING: '电脑正在生成回复，完成后会自动恢复接单。',
@@ -34,7 +34,7 @@ const seen = new Set();
 const displayCache = new Map();
 const imageRatios = new Map();
 let mode = 'off', pinned = null, pinnedNames = null, busy = false, sending = false, retry = null;
-let recoveryRetry = null, confirmDelete = null, confirmDeleteTimer = 0;
+let recoveryRetry = null;
 let observation = null, latestError = '', revision = 0, tickRunning = false;
 let refreshRequested = false, tickController = null;
 let phoneSync = 'pending';
@@ -46,6 +46,7 @@ let logDirty = true, logFrame = 0;
 let historyFill = null, historyFillTimer = 0;
 const pendingPictureObservation = new Set();
 let pictureObserveFrame = 0;
+let pictureViewer = null;
 let displayNeedsDepth = false;
 let announcedJob = '', noticeTimer = 0;
 
@@ -221,13 +222,9 @@ input.rows = 3;
 const submit = btn('发送到电脑', () => void submitMessage(), true);
 const composer = node('div', 'nvui-remote-actions nvui-remote-compose');
 composer.append(input, submit);
-const rollButton = btn('电脑重新 Roll', () => void submitRecovery('roll'));
-rollButton.setAttribute('aria-label', '让电脑重新 Roll 最后一条回复');
-const deleteReplyButton = btn('删除电脑最后回复', () => armDeleteReply());
-deleteReplyButton.setAttribute('aria-label', '删除电脑上的最后一条回复');
 const recoveryBar = node('div', 'nvui-remote-actions nvui-remote-recovery');
 const recoveryQuery = btn('查询／重试原楼层操作', () => void queryRecovery());
-recoveryBar.append(rollButton, deleteReplyButton, recoveryQuery);
+recoveryBar.append(recoveryQuery);
 const detail = document.createElement('dialog');
 detail.className = 'nvui-remote-detail';
 detail.setAttribute('aria-label', '楼层消息详情与编辑');
@@ -249,23 +246,39 @@ const detailEditButton = btn('编辑电脑此楼', () => beginDetailEdit());
 const detailSaveButton = btn('保存到电脑', () => void saveFloorEdit(), true);
 const detailCancelEditButton = btn('取消编辑', () => endDetailEdit());
 const detailDeleteButton = btn('删除电脑此楼', () => armDetailDelete());
-const detailRollButton = btn('电脑重新 Roll 此楼', () => void rollFloorFromDetail());
+const detailRollButton = btn('让电脑重新生成此楼', () => void rollFloorFromDetail());
 detailSaveButton.hidden = true;
 detailCancelEditButton.hidden = true;
 const detailQuery = btn('查询／重试原楼层操作', async () => {
-    await queryRecovery();
-    if (detail.open) mirrorNoticeToDetail();
+    const action = recoveryRetry?.action;
+    if (await queryRecovery() && action !== 'edit') closeFloorDetail();
+    else if (detail.open) mirrorNoticeToDetail();
 });
+const swipePicker = node('select', 'nvui-input');
+swipePicker.setAttribute('aria-label', '预览已有回复');
+const swipeLabel = node('label', 'nvui-remote-swipe-label', '预览已有回复（只在手机查看）');
+swipeLabel.append(swipePicker);
+swipeLabel.hidden = true;
+swipePicker.addEventListener('change', previewSwipe);
+const deleteExcerpt = node('p', 'nvui-remote-delete-excerpt');
+deleteExcerpt.hidden = true;
+detail.addEventListener('cancel', event => { event.preventDefault(); closeFloorDetail(); });
 detailActions.append(detailEditButton, detailSaveButton, detailCancelEditButton, detailDeleteButton, detailRollButton, detailQuery);
-detail.append(detailHeader, detailNotice, detailView, detailActions, detailEditor);
+detail.append(detailHeader, detailNotice, swipeLabel, detailView, deleteExcerpt, detailActions, detailEditor);
 document.body.append(detail);
-panel.addNode('chat', modeLabel);
-panel.addNode('chat', roleBar);
-panel.addNode('chat', pageInfo.list);
+const readerDetails = node('details', 'nvui-remote-reader-details');
+const readerSummary = node('summary', 'nvui-remote-reader-summary');
+readerDetails.open = true;
+readerDetails.append(readerSummary, modeLabel, roleBar, pageInfo.list);
+panel.addNode('chat', readerDetails);
 panel.addNode('chat', boundSection);
 panel.addNode('chat', connected);
 panel.addNode('chat', notice);
+const newContent = btn('有新内容 ↓', jumpToNewContent);
+newContent.classList.add('nvui-remote-new-content');
+newContent.hidden = true;
 panel.addNode('chat', stream);
+panel.addNode('chat', newContent);
 panel.addNode('chat', recoveryBar);
 panel.addNode('chat', composer);
 stream.closest('.nvui-tabpane')?.classList.add('nvui-remote-chatpane');
@@ -293,6 +306,7 @@ panel.addNode('logs', list);
 panel.panel.addEventListener('click', (event) => {
     if (event.target.closest?.('.nvui-tab,.nvui-bottom-nav-item')) setTimeout(scheduleLogRender, 0);
 });
+let activeSwipe = 0, viewingSwipe = 0;
 let detailEditJob = '', detailIndex = -1, detailRef = null, detailOriginal = '', detailConfirmDelete = false, detailConfirmTimer = 0;
 function diagnostic() {
     const steps = (observation?.jobs ?? []).flatMap(j => j.steps.map(s => ({
@@ -363,9 +377,9 @@ function announceJob(job) {
     if (key === announcedJob) return;
     announcedJob = key;
     const reason = job.reason || job.steps?.at(-1)?.reason || '';
-    const terminalProblem = job.state === 'blocked' || job.state === 'unknown' || job.state === 'image_timeout';
+    const terminalProblem = job.state === 'blocked' || job.state === 'unknown';
     const kind = terminalProblem ? 'error' : job.state === 'done' || job.state === 'replied' ? 'success' : 'info';
-    const detail = reason ? codeText(reason) : '';
+    const detail = reason && !['REPLY_SAVED','IMAGE_SAVED','IMAGE_NOT_OBSERVED'].includes(reason) ? codeText(reason) : '';
     showNotice(jobLabel(job) + (detail ? ` · ${detail}` : ''), kind, terminalProblem, notice);
 }
 function recoveryTarget(action, index = latestSnapshot.length - 1) {
@@ -386,20 +400,18 @@ function jobLabel(job) {
         return { queued:'编辑请求已入队', claimed:'电脑正在保存编辑', done:'电脑已保存楼层编辑', blocked:'编辑任务未执行', unknown:'编辑结果未知，请在电脑检查' }[job.state] ?? job.state;
     }
     return {
-        queued:'消息已排队，等待电脑接单', claimed:'电脑已接单，正在生成回复',
-        replied:'电脑已保存回复，等待配图', done:'电脑已保存回复和配图',
-        image_timeout:'电脑已保存回复，暂未看到配图',
+        queued:'消息已排队，电脑还没接单', claimed:'电脑已接单，正在生成回复',
+        replied:'文字已保存，等待电脑写入配图', done:'电脑已保存文字和配图',
+        image_timeout:'文字已保存，暂未发现配图；图片晚到时会自动补上',
     }[job.state] ?? CODES[job.state] ?? job.state;
 }
-function resetDeleteConfirm() {
-    if (confirmDeleteTimer) clearTimeout(confirmDeleteTimer);
-    confirmDeleteTimer = 0;
-    confirmDelete = null;
-}
+
 function resetDetailConfirm() {
     if (detailConfirmTimer) clearTimeout(detailConfirmTimer);
     detailConfirmTimer = 0;
     detailConfirmDelete = false;
+    deleteExcerpt.hidden = true;
+    deleteExcerpt.textContent = '';
 }
 function endDetailEdit() {
     detailEditor.hidden = true;
@@ -409,10 +421,14 @@ function endDetailEdit() {
     detailEditButton.hidden = false;
     detailSaveButton.hidden = true;
     detailCancelEditButton.hidden = true;
+    swipePicker.disabled = false;
 }
 function closeFloorDetail() {
     resetDetailConfirm();
     if (detail.open) detail.close();
+    swipeLabel.hidden = true;
+    swipePicker.replaceChildren();
+    activeSwipe = viewingSwipe = 0;
     detailIndex = -1; detailRef = null; detailOriginal = '';
     detailView.replaceChildren();
     detailNotice.hidden = true;
@@ -438,20 +454,61 @@ function openFloorDetail(index) {
     detailView.className = `nvui-remote-message-text nvui-remote-detail-text nvui-remote-message-text--${view.displayMode}`;
     if (view.displayMode === 'html') detailView.innerHTML = view.text.innerHTML;
     else detailView.textContent = view.text.textContent;
+    activeSwipe = viewingSwipe = Number.isSafeInteger(row.swipe_id) && row.swipe_id >= 0 ? row.swipe_id : 0;
+    swipePicker.replaceChildren();
+    if (!row.is_user && detailRef && Array.isArray(row.swipes)) {
+        for (const [i, value] of row.swipes.entries()) {
+            if (typeof value !== 'string' || !value.trim()) continue;
+            const option = node('option', '', i === activeSwipe ? `回复 ${i + 1}（电脑当前）` : `回复 ${i + 1}`);
+            option.value = String(i);
+            swipePicker.append(option);
+        }
+    }
+    swipePicker.value = String(activeSwipe);
+    swipeLabel.hidden = swipePicker.value === '' || swipePicker.options.length < 2;
     const system = !detailRef;
     detailEditButton.hidden = system;
     detailDeleteButton.hidden = system || detailRef.isUser;
     detailDeleteButton.textContent = '删除电脑此楼';
     detailRollButton.hidden = system || index !== latestSnapshot.length - 1;
+    setText(detailRollButton, row.is_user ? '让电脑为此楼生成回复' : '让电脑重新生成此楼');
+    update();
     if (!detail.open) detail.showModal();
 }
+function previewSwipe() {
+    if (swipeLabel.hidden || swipePicker.disabled) return;
+    const i = Number(swipePicker.value);
+    const row = latestSnapshot[detailIndex];
+    if (!matchesFloor(latestSnapshot, detailRef, 'edit')) {
+        swipePicker.value = String(viewingSwipe);
+        notifyStaleDetail();
+        return;
+    }
+    const raw = i === activeSwipe ? row.mes : row.swipes?.[i];
+    if (typeof raw !== 'string') return;
+    if (detailConfirmDelete) {
+        resetDetailConfirm();
+        setText(detailDeleteButton, '删除电脑此楼');
+    }
+    viewingSwipe = i;
+    const rows = [...latestSnapshot];
+    rows[detailIndex] = { ...row, mes: raw, swipe_id: i };
+    const message = describeSnapshotMessage(rows, detailIndex, snapshotDepthMap(rows));
+    const display = formattedText(message, {key:`preview:${detailIndex}:${i}`,raw}, currentGeneration);
+    detailView.className = `nvui-remote-message-text nvui-remote-detail-text nvui-remote-message-text--${display.mode}`;
+    if (display.mode === 'html') detailView.innerHTML = display.html;
+    else detailView.textContent = display.text;
+    update();
+}
 function beginDetailEdit() {
+    if (viewingSwipe !== activeSwipe) return;
     if (!matchesFloor(latestSnapshot, detailRef, 'edit')) { notifyStaleDetail(); return; }
     detailEditor.value = detailOriginal;
     detailEditor.hidden = false;
     detailEditButton.hidden = true;
     detailSaveButton.hidden = false;
     detailCancelEditButton.hidden = false;
+    update();
     detailEditor.focus();
 }
 function mirrorNoticeToDetail() {
@@ -459,26 +516,29 @@ function mirrorNoticeToDetail() {
     showNotice(notice.textContent, notice.dataset.kind || 'error', true, detailNotice);
 }
 async function saveFloorEdit() {
-    if (detailIndex < 0) return;
+    if (detailIndex < 0 || viewingSwipe !== activeSwipe) return;
     await submitRecovery('edit', detailRef, detailEditor.value);
     if (detail.open) mirrorNoticeToDetail();
 }
 function armDetailDelete() {
-    if (detailIndex < 0 || detailDeleteButton.disabled) return;
+    if (detailIndex < 0 || viewingSwipe !== activeSwipe || detailDeleteButton.disabled) return;
     const blocked = recoveryBlockedReason();
     if (blocked) { showNotice(blocked, 'error', true, detailNotice); return; }
     if (!matchesFloor(latestSnapshot, detailRef, 'delete')) { notifyStaleDetail(); return; }
     if (!detailConfirmDelete) {
         detailConfirmDelete = true;
         detailDeleteButton.textContent = '再点一次确认删除此楼';
-        detailConfirmTimer = setTimeout(() => { detailConfirmDelete = false; detailConfirmTimer = 0; detailDeleteButton.textContent = '删除电脑此楼'; }, 4000);
+        const characters = Array.from(detailView.innerText.replace(/\s+/g, ' ').trim());
+        deleteExcerpt.textContent = characters.length ? `将删除：${characters.slice(0,60).join('')}${characters.length > 60 ? '…' : ''}` : '将删除此楼（没有可显示的正文）';
+        deleteExcerpt.hidden = false;
+        detailConfirmTimer = setTimeout(() => { resetDetailConfirm(); detailDeleteButton.textContent = '删除电脑此楼'; }, 8000);
         return;
     }
     resetDetailConfirm();
     void submitRecovery('delete', detailRef).then((ok) => { if (ok) closeFloorDetail(); else mirrorNoticeToDetail(); });
 }
 async function rollFloorFromDetail() {
-    if (detailIndex < 0) return;
+    if (detailIndex < 0 || viewingSwipe !== activeSwipe) return;
     if (await submitRecovery('roll', detailRef)) closeFloorDetail();
     else mirrorNoticeToDetail();
 }
@@ -487,19 +547,6 @@ function notifyStaleDetail() {
     setText(detailDeleteButton, '删除电脑此楼');
     notify('LOCAL_CONTEXT_CHANGED', '这楼已移动或修改；请复制草稿后重新打开目标楼层', 'error');
     mirrorNoticeToDetail();
-}
-function armDeleteReply() {
-    if (deleteReplyButton.disabled) return;
-    if (!confirmDelete) {
-        confirmDelete = recoveryTarget('delete')?.ref ?? null;
-        if (!confirmDelete) return;
-        confirmDeleteTimer = setTimeout(() => { resetDeleteConfirm(); update(); }, 4000);
-        update();
-        return;
-    }
-    const ref = confirmDelete;
-    resetDeleteConfirm();
-    void submitRecovery('delete', ref);
 }
 async function submitRecovery(action, ref = recoveryTarget(action)?.ref, editText = null) {
     if (mode !== 'phone') return false;
@@ -541,7 +588,7 @@ async function sendRecovery(pending, query) {
         if (!job) job = await request('enqueue', target, { action, ref, epoch, requestId,
             ...(action === 'edit' ? { text: pending.text } : {}) });
         observation = { ...observation, ready:false, jobs:[...(observation?.jobs ?? []).filter(j => j.id !== job.id), job] };
-        recoveryRetry = null; latestError = ''; resetDeleteConfirm();
+        recoveryRetry = null; latestError = '';
         if (query) announcedJob = '';
         announceJob(job);
         if (action === 'edit' && detail.open && detailRef === ref) {
@@ -588,6 +635,10 @@ function update() {
     const same = sameChat(pinned, target);
     const names = pageNames(c, target);
     showContext(pageInfo, names);
+    const summary = ({off:'未启用', worker:'电脑接单', phone:'手机遥控'}[mode]) + ' · ' + names.card + ' / ' + names.chat;
+    setText(readerSummary, summary);
+    if (readerSummary.title !== summary) readerSummary.title = summary;
+    newContent.hidden = mode !== 'phone' || !same || !pendingContent;
     if (same) pinnedNames = names;
     const wrongChat = mode !== 'off' && !same && !!pinnedNames;
     if (boundSection.hidden === wrongChat) boundSection.hidden = !wrongChat;
@@ -623,23 +674,16 @@ function update() {
     if (submit.disabled !== disabled) submit.disabled = disabled;
     setText(submit, retry ? '查询／重试原请求' : '发送到电脑');
     if (input.readOnly !== !!retry) input.readOnly = !!retry;
-    const rollTarget = recoveryTarget('roll');
-    const deleteTarget = recoveryTarget('delete');
-    recoveryBar.hidden = mode !== 'phone' || !same;
+    recoveryBar.hidden = mode !== 'phone' || !same || !recoveryRetry;
     const reason = recoveryBlockedReason();
-    rollButton.hidden = !rollTarget;
-    deleteReplyButton.hidden = !deleteTarget && !confirmDelete;
-    rollButton.disabled = !!reason || !rollTarget;
-    deleteReplyButton.disabled = !!reason || (!deleteTarget && !confirmDelete);
-    setText(deleteReplyButton, confirmDelete ? '再点一次确认删除' : '删除电脑最后回复');
-    rollButton.title = reason;
-    deleteReplyButton.title = reason;
     for (const button of [recoveryQuery, detailQuery]) {
         button.hidden = !recoveryRetry;
         button.disabled = !fresh || sending || !same;
     }
     detailEditor.readOnly = !!detailEditJob || recoveryRetry?.action === 'edit';
-    for (const button of [detailSaveButton, detailDeleteButton, detailRollButton]) button.disabled = !!reason || !!detailEditJob;
+    swipePicker.disabled = !detailEditor.hidden || !!detailEditJob || !!recoveryRetry || sending;
+    for (const button of [detailEditButton, detailSaveButton, detailDeleteButton, detailRollButton])
+        button.disabled = !!reason || !!detailEditJob || viewingSwipe !== activeSwipe;
 
 }
 function abortPhoneTick() {
@@ -647,6 +691,7 @@ function abortPhoneTick() {
     tickController?.abort();
 }
 function onPanelClose() {
+    closePictureViewer();
     if (mode === 'phone') {
         abortPhoneTick();
         phoneSync = 'pending';
@@ -666,12 +711,17 @@ function setRole(next) {
     if (mode === 'worker' && pinned) void request('worker', pinned, { tab, off:true }).catch(() => {});
     abortPhoneTick();
     revision++;
+    closePictureViewer();
     pinned = next === 'off' ? null : target;
     pinnedNames = pinned ? pageNames(c, target) : null;
     mode = next;
+    readerDetails.open = next !== 'phone' || !matchMedia('(max-width: 600px)').matches;
+    readerContent = new Map();
+    pendingContent = null;
+    historicalReader = false;
     closeFloorDetail();
     observation = null; latestError = ''; phoneSync = 'pending'; announcedJob = '';
-    recoveryRetry = null; resetDeleteConfirm();
+    recoveryRetry = null;
     for (const view of visibleRows.values()) disposeView(view);
     visibleRows.clear();
     latestSnapshot = []; hasRendered = false; snapshotVersion = null; currentGeneration = '';
@@ -865,6 +915,40 @@ async function runJob(target, job) {
     finally { clearInterval(lease); busy = false; }
 }
 
+let readerContent = new Map(), pendingContent = null, historicalReader = false;
+function jumpToNewContent() {
+    if (!pendingContent || mode !== 'phone' || !sameChat(pinned, current())) return;
+    const item = pendingContent;
+    pendingContent = null;
+    newContent.hidden = true;
+    if (item.kind === 'reply' || item.kind === 'latest') {
+        if (historicalReader || item.kind === 'latest') {
+            historicalReader = false;
+            showRows(latestSnapshot, currentGeneration, {jump:true});
+        }
+        stream.scrollTop = stream.scrollHeight;
+        followingBottom = true;
+    } else {
+        let view = visibleRows.get(item.key);
+        if (!view && Number.isInteger(item.index)) {
+            showRows(latestSnapshot, currentGeneration, {start:item.index, end:item.index + MAX_ROWS, jump:true});
+            view = visibleRows.get(item.key);
+            if (item.index + MAX_ROWS < latestSnapshot.length) {
+                historicalReader = true;
+                pendingContent = {kind:'latest', key:[...readerContent.keys()].at(-1)};
+                setText(newContent, '回到最新 ↓');
+                newContent.hidden = false;
+            }
+        }
+        const target = view?.pictures.get(item.path) ?? view?.section;
+        if (target) {
+            const frame = stream.getBoundingClientRect();
+            stream.scrollTop += target.getBoundingClientRect().top - frame.top;
+            followingBottom = !historicalReader && isNearBottom();
+        }
+    }
+    scrollAnchor = captureAnchor();
+}
 function isNearBottom() {
     return stream.scrollHeight - stream.clientHeight - stream.scrollTop < BOTTOM_GAP;
 }
@@ -919,14 +1003,48 @@ stream.addEventListener('scroll', () => {
     if (scrollRaf) return;
     scrollRaf = requestAnimationFrame(() => {
         scrollRaf = 0;
-        followingBottom = isNearBottom();
+        followingBottom = !historicalReader && isNearBottom();
+        if (followingBottom && !historicalReader && pendingContent?.kind === 'reply') {
+            pendingContent = null;
+            newContent.hidden = true;
+        }
         scrollAnchor = captureAnchor();
     });
 }, { passive: true });
 
+function closePictureViewer() {
+    if (pictureViewer?.open) pictureViewer.close();
+}
+function openPictureViewer(src) {
+    if (mode !== 'phone' || !panel.dialog.open || !sameChat(pinned, current())) return;
+    if (!pictureViewer) {
+        const viewer = node('dialog', 'nvui-remote-lightbox');
+        viewer.setAttribute('aria-label','全屏配图');
+        const image = node('img','nvui-remote-lightbox-image');
+        image.alt = '柏宝绘配图';
+        const hint = node('p', 'nvui-remote-lightbox-hint');
+        hint.setAttribute('role','status');
+        const close = btn('关闭大图', closePictureViewer);
+        close.classList.add('nvui-remote-lightbox-close');
+        image.addEventListener('error', () => setText(hint, viewer.open ? '大图未加载，请关闭后在原图卡重新加载。' : ''));
+        image.addEventListener('load', () => setText(hint, ''));
+        viewer.addEventListener('click', event => { if (event.target === viewer) closePictureViewer(); });
+        viewer.addEventListener('close', () => { if (!viewer.open) { image.removeAttribute('src'); setText(hint, ''); } });
+        viewer.append(image, hint, close);
+        document.body.append(viewer);
+        pictureViewer = viewer;
+    }
+    if (pictureViewer.open) return;
+    pictureViewer.showModal();
+    pictureViewer.querySelector('img').src = src;
+}
+
 function createPicture(path, rowKey, newlySeen, eager) {
     const wrapper = node('div','nvui-remote-picture');
-    const frameEl = node('div','nvui-remote-picture-frame');
+    const frameEl = node('button','nvui-remote-picture-frame');
+    frameEl.type = 'button';
+    frameEl.setAttribute('aria-label', '全屏查看图片');
+    frameEl.disabled = true;
     const knownRatio = imageRatios.get(path);
     if (knownRatio) wrapper.style.setProperty('--st-remote-ratio', String(knownRatio));
     const img = node('img','nvui-remote-image');
@@ -936,13 +1054,19 @@ function createPicture(path, rowKey, newlySeen, eager) {
     img.fetchPriority = eager ? 'high' : 'low';
     const hint = node('small','nvui-remote-picture-state');
     hint.setAttribute('role','status');
-    const retryButton = btn('重试加载图片',() => { attempt = 0; load(true); });
+    const retryButton = btn('重新加载图片',() => { attempt = 0; load(true); });
+    frameEl.addEventListener('click', event => {
+        event.stopPropagation();
+        if (img.naturalWidth > 0) openPictureViewer(img.currentSrc || img.src);
+    });
+    retryButton.addEventListener('click', event => event.stopPropagation());
     retryButton.hidden = true;
     let attempt = 0, disposed = false, retryTimer = null, started = false;
     function load(bust = false) {
         if (disposed) return;
         retryButton.hidden = true;
-        hint.textContent = '图片加载中…';
+        frameEl.disabled = true;
+        hint.textContent = '手机正在加载已保存的图片…';
         const url = new URL(path, location.origin);
         if (bust) url.searchParams.set('stRemoteRetry',String(Date.now()));
         img.src = url.href;
@@ -958,6 +1082,7 @@ function createPicture(path, rowKey, newlySeen, eager) {
         if (disposed) return;
         hint.textContent = '';
         retryButton.hidden = true;
+        frameEl.disabled = !img.naturalWidth;
         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
             const ratio = Math.max(0.25, Math.min(4, img.naturalWidth / img.naturalHeight));
             imageRatios.set(path, ratio);
@@ -971,14 +1096,15 @@ function createPicture(path, rowKey, newlySeen, eager) {
         if (disposed) return;
         if (attempt < 2) {
             const next = ++attempt;
-            hint.textContent = '图片暂未就绪，稍后重试…';
+            hint.textContent = '配图已保存，手机加载失败，正在重试…';
             if (newlySeen) viewOnce(`retry:${rowKey}:${path}:${next}`,'IMAGE_RETRY');
             retryTimer = setTimeout(() => { retryTimer = null; if (wrapper.isConnected && !disposed && attempt === next) load(true); },1500 * next);
             return;
         }
-        hint.textContent = '图片暂时无法加载，回复仍可查看。';
+        hint.textContent = '配图已保存，但手机加载失败。可只重载图片，不会重新生成。';
         retryButton.hidden = false;
         log('IMAGE_ERROR','',{ scope:'phone_view' });
+        settleAfterLayout();
     });
     wrapper.dispose = () => {
         if (disposed) return;
@@ -1101,17 +1227,42 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         return { row:m, messageId:index, key:`${base}:${occurrence}` };
     });
     const initial = !hasRendered;
-    const nearBottom = initial || (options.fill ? followingBottom : isNearBottom());
+    const nearBottom = initial || (!historicalReader && (options.fill ? followingBottom : isNearBottom()));
     const anchor = !nearBottom ? captureAnchor() : null;
+    if (!options.fill && !options.jump) {
+        const content = new Map();
+        let reply = null, picture = null;
+        // Compare whole snapshots, including older floors outside the mounted window.
+        for (const [index, item] of decorated.entries()) {
+            const paths = item.row.extra?.bbiImage ? imagePaths(item.row, location.origin) : [];
+            const old = readerContent.get(item.key);
+            content.set(item.key, {index, paths});
+            if (!initial && !nearBottom && !old && !item.row.is_user && index >= readerContent.size) reply = {kind:'reply', key:item.key};
+            if (!initial && !nearBottom && old) {
+                const path = paths.find(path => !old.paths.includes(path));
+                if (path) picture = {kind:'image', key:item.key, path, index};
+            }
+        }
+        if (pendingContent && !content.has(pendingContent.key)) pendingContent = null;
+        if (pendingContent?.kind === 'image') {
+            const item = content.get(pendingContent.key);
+            if (!item.paths.includes(pendingContent.path)) pendingContent = null;
+            else pendingContent.index = item.index;
+        }
+        pendingContent = reply || picture || pendingContent || (historicalReader ? {kind:'latest', key:decorated.at(-1)?.key} : null);
+        readerContent = content;
+        if (pendingContent) setText(newContent, pendingContent.kind === 'image' ? '有新图片 ↓' : pendingContent.kind === 'reply' ? '有新回复 ↓' : '回到最新 ↓');
+        newContent.hidden = !pendingContent;
+    }
     const defaultStart = Math.max(0, rows.length - MAX_ROWS);
     const progressive = initial && !options.fill && rows.length > FIRST_ROWS;
     let start = options.start ?? (progressive ? rows.length - FIRST_ROWS : defaultStart);
-    if (!initial && !options.fill && !nearBottom) {
+    if (!initial && !options.fill && !options.jump && !nearBottom) {
         const oldFirst = visibleRows.keys().next().value;
         const preserved = oldFirst ? decorated.findIndex((item) => item.key === oldFirst) : -1;
         if (preserved >= 0) start = Math.min(defaultStart, preserved);
     }
-    const end = options.fill ? Math.min(rows.length, options.end ?? rows.length) : rows.length;
+    const end = Math.min(rows.length, options.end ?? (historicalReader ? start + MAX_ROWS : rows.length));
     const next = new Map();
     for (const entry of decorated.slice(start, end)) {
         const m = entry.row;
@@ -1123,13 +1274,13 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         const view = prev ?? { key:entry.key, section:node('article','nvui-remote-message'), title:node('strong'), text:node('div','nvui-remote-message-text'), pictures:new Map() };
         view.messageId = entry.messageId;
         if (!prev) {
-            view.section.tabIndex = 0;
-            view.section.setAttribute('aria-label', '打开楼层详情');
-            view.section.addEventListener('click', () => openFloorDetail(view.messageId));
-            view.section.addEventListener('keydown', (event) => {
-                if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openFloorDetail(view.messageId); }
-            });
-            view.section.append(view.title,view.text);
+            const menu = btn('⋯', () => openFloorDetail(view.messageId));
+            menu.classList.add('nvui-remote-floor-menu');
+            menu.setAttribute('aria-label', '楼层操作');
+            menu.setAttribute('aria-haspopup', 'dialog');
+            const heading = node('div', 'nvui-remote-floor-heading');
+            heading.append(view.title, menu);
+            view.section.append(heading, view.text);
         }
         if (view.title.textContent !== name) view.title.textContent = name;
         if (view.displaySignature !== display.signature || view.displayMode !== display.mode) {
@@ -1236,7 +1387,7 @@ async function tick() {
             if (!data.epoch) throw Error('VERSION_MISMATCH');
             let reset = false;
             if (((retry && retry.epoch !== data.epoch) || (recoveryRetry && recoveryRetry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
-                retry = null; recoveryRetry = null; detailEditJob = ''; resetDeleteConfirm(); log('QUEUE_RESET'); reset = true;
+                retry = null; recoveryRetry = null; detailEditJob = ''; log('QUEUE_RESET'); reset = true;
                 showNotice(codeText('QUEUE_RESET'), 'error', true, notice);
             }
             observation = data;
@@ -1300,6 +1451,7 @@ update();
 const { eventSource, eventTypes } = ctx();
 if (eventTypes?.CHAT_CHANGED) eventSource?.on?.(eventTypes.CHAT_CHANGED, () => {
     if (mode === 'phone' && !sameChat(pinned, current())) {
+        closePictureViewer();
         abortPhoneTick();
         phoneSync = 'pending';
     }

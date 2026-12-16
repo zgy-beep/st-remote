@@ -82,7 +82,7 @@ http.createServer(async (req,res)=>{
    chat.push({is_user:true,name:'你',mes:body.value,send_date:'u'+n});
     chat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
     persist();
-    setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist();},1300);
+    setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist();},Number(process.env.ST_REMOTE_MOCK_IMAGE_DELAY) || 1300);
     return json({ok:true});
    }
    if(url.pathname==='/test/delete'){
@@ -93,7 +93,7 @@ http.createServer(async (req,res)=>{
     rolls++;
     let row=chat.at(-1);
     if(row && !row.is_user){
-     row.swipe_id=(row.swipe_id??0)+1; row.mes='重 Roll 回复 '+rolls; row.send_date='r'+rolls; delete row.extra;
+     row.swipe_id=(row.swipe_id??0)+1; row.mes='重 Roll 回复 '+rolls; row.swipes=['已有旧回复',row.mes]; row.send_date='r'+rolls; delete row.extra;
     }else{
      row={is_user:false,name:'测试角色',mes:'重 Roll 回复 '+rolls,send_date:'r'+rolls,swipe_id:0};
      chat.push(row);

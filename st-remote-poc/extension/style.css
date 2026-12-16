@@ -1,5 +1,6 @@
 @import url('./ui-kit/tokens.css');
 @import url('./ui-kit/components.css');
+@import url('./reader.css');
 .nvui-remote-state, .nvui-remote-actions, .nvui-remote-stream, .nvui-remote-logs {
     margin-block-end: var(--nvui-space-3);
 }
@@ -10,7 +11,7 @@
 .nvui-remote-chatpane.is-active {display:flex;flex:1 1 auto;flex-direction:column;block-size:100%;min-block-size:0;}
 .nvui-panel-body:has(.nvui-remote-chatpane.is-active) {display:flex;overflow:hidden;}
 .nvui-remote-chatpane.is-active > .nvui-remote-stream {flex:1 1 auto;min-block-size:0;max-block-size:none;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;overflow-anchor:none;}
-.nvui-remote-message {padding:var(--nvui-space-2) 0;overflow-wrap:anywhere;cursor:pointer;}
+.nvui-remote-message {padding:var(--nvui-space-2) 0;overflow-wrap:anywhere;}
 .nvui-remote-message:focus-visible {outline:2px solid var(--nvui-accent);outline-offset:2px;border-radius:var(--nvui-radius-sm);}
 .nvui-remote-logs {white-space:pre-wrap;overflow-wrap:anywhere;}
 .nvui-remote-message-text {min-width:0;overflow-wrap:anywhere;}
@@ -67,3 +68,25 @@ dialog.nvui-remote-detail::backdrop {background:rgba(0,0,0,.45);}
 .nvui-remote-bound {margin-block-end:var(--nvui-space-2);}
 .nvui-remote-bound > strong {display:block;margin-block-end:var(--nvui-space-1);}
 .nvui-remote-bound > .nvui-remote-context {border-inline-start:2px solid var(--nvui-accent);}
+
+button.nvui-remote-picture-frame {
+    display:block; padding:0; border:0; background:transparent;
+    text-align:start; cursor:zoom-in; -webkit-tap-highlight-color:transparent;
+}
+button.nvui-remote-picture-frame:disabled {cursor:default; opacity:1;}
+button.nvui-remote-picture-frame:focus-visible {outline:2px solid var(--nvui-accent);outline-offset:2px;}
+dialog.nvui-remote-lightbox {
+    inline-size:100%; block-size:100dvh; max-inline-size:none; max-block-size:none;
+    margin:0; border:0; box-sizing:border-box; background:#111217; color:#fff;
+    padding:max(16px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right))
+        max(12px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+}
+dialog.nvui-remote-lightbox[open] {display:grid;place-items:center;}
+.nvui-remote-lightbox-image {display:block;max-inline-size:100%;max-block-size:calc(100dvh - 48px);object-fit:contain;}
+.nvui-remote-lightbox-close {position:absolute;inset-block-start:max(12px,env(safe-area-inset-top));inset-inline-end:max(12px,env(safe-area-inset-right));min-block-size:44px;background:#24262d;color:#fff;}
+.nvui-remote-lightbox-hint {position:absolute;inset-block-end:max(12px,env(safe-area-inset-bottom));max-inline-size:85%;background:#24262d;}
+.nvui-remote-lightbox-hint:empty {display:none;}
+.nvui-remote-floor-heading {display:flex;align-items:center;justify-content:space-between;gap:var(--nvui-space-2);}
+.nvui-remote-floor-menu {min-inline-size:44px;min-block-size:36px;}
+.nvui-remote-swipe-label:not([hidden]) {display:flex;align-items:center;gap:var(--nvui-space-2);flex-wrap:wrap;}
+.nvui-remote-delete-excerpt {padding:var(--nvui-space-2);border-inline-start:2px solid #d05f58;overflow-wrap:anywhere;}

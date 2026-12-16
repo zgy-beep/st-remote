@@ -36,8 +36,8 @@ async function startHost(script, port, extraEnv = {}) {
 async function openPanel(page, base, mode) {
     await page.goto(`${base}/?mode=${mode}`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'st-remote · 跨设备遥控', exact: true }).click();
-    const pcMode = page.getByRole('button', { name: '电脑接单', exact: true });
-    const phoneMode = page.getByRole('button', { name: '手机遥控', exact: true });
+    const pcMode = page.locator('.nvui-remote-modes button').filter({hasText:/^电脑接单$/});
+    const phoneMode = page.locator('.nvui-remote-modes button').filter({hasText:/^手机遥控$/});
     assert.equal(await pcMode.getAttribute('aria-pressed'), 'false');
     assert.equal(await phoneMode.getAttribute('aria-pressed'), 'false');
     assert.equal(await page.getByText('本页模式：未启用').isVisible(), true);
@@ -74,9 +74,9 @@ try {
         await openPanel(phone, base, 'phone');
         for (const page of [pc,phone]) {
             const context = page.locator('dl[aria-label="当前页面"]');
-            assert.equal(await context.locator('[data-field="card"]').innerText(),'<测试角色卡>');
+            assert.equal(await context.locator('[data-field="card"]').textContent(),'<测试角色卡>');
             assert.equal(await context.locator('[data-field="card"]').locator('*').count(),0, 'name must be plain text');
-            assert.equal(await context.locator('[data-field="chat"]').innerText(),'测试');
+            assert.equal(await context.locator('[data-field="chat"]').textContent(),'测试');
             assert.equal(await page.locator('.nvui-remote-bound').isHidden(),true);
         }
         const nativeDraft = pc.locator('#send_textarea');
@@ -144,10 +144,10 @@ try {
         const currentCard = phone.locator('dl[aria-label="当前页面"] [data-field="card"]');
         const boundChat = phone.locator('dl[aria-label="原绑定聊天"] [data-field="chat"]');
         const boundCard = phone.locator('dl[aria-label="原绑定聊天"] [data-field="card"]');
-        assert.equal(await currentChat.innerText(),'第二条聊天');
-        assert.equal(await currentCard.innerText(),'<测试角色卡>');
-        assert.equal(await boundChat.innerText(),'测试');
-        assert.equal(await boundCard.innerText(),'<测试角色卡>');
+        assert.equal(await currentChat.textContent(),'第二条聊天');
+        assert.equal(await currentCard.textContent(),'<测试角色卡>');
+        assert.equal(await boundChat.textContent(),'测试');
+        assert.equal(await boundCard.textContent(),'<测试角色卡>');
         assert.equal(await phone.locator('.nvui-remote-stream').isHidden(),true);
         assert.equal(await phoneSend.isDisabled(),true);
         assert.equal((await (await fetch(base+'/test/count')).json()).sends,3);
@@ -156,22 +156,24 @@ try {
             window.SillyTavern.getContext = () => ({...original(), characters:[{avatar:'different.png',name:'另一张卡'}]});
             window.__mockChatChanged();
         });
-        assert.equal(await currentChat.innerText(),'测试', 'same chat title is not the same character');
-        assert.equal(await currentCard.innerText(),'另一张卡');
-        assert.equal(await boundCard.innerText(),'<测试角色卡>');
+        assert.equal(await currentChat.textContent(),'测试', 'same chat title is not the same character');
+        assert.equal(await currentCard.textContent(),'另一张卡');
+        assert.equal(await boundCard.textContent(),'<测试角色卡>');
         assert.equal(await phoneSend.isDisabled(),true);
         await phone.evaluate(() => {
             const original = window.__originalContext;
             window.SillyTavern.getContext = () => ({...original(), groupId:'g', groups:[{id:'g',name:'对照群聊'}]});
             window.__mockChatChanged();
         });
-        assert.equal(await currentChat.innerText(),'对照群聊');
-        assert.equal(await currentCard.innerText(),'群聊，不使用单人角色卡');
-        assert.equal(await boundChat.innerText(),'测试');
+        assert.equal(await currentChat.textContent(),'对照群聊');
+        assert.equal(await currentCard.textContent(),'群聊，不使用单人角色卡');
+        assert.equal(await boundChat.textContent(),'测试');
         await phone.evaluate(() => { window.SillyTavern.getContext = window.__originalContext; window.__mockChatChanged(); });
         await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.hidden &&
             !document.querySelector('.nvui-remote-compose button')?.disabled, null, { timeout: 6000 });
         assert.equal(await phone.locator('.nvui-remote-bound').isHidden(),true);
+        assert.match(await phone.locator('.nvui-remote-reader-summary').innerText(), /手机遥控.*测试角色卡.*测试/);
+        assert.equal(await phone.locator('.nvui-remote-reader-details').evaluate(el=>el.open),false);
         assert.equal(await input.inputValue(), '切聊天时保留');
 
         await phoneCtx.setOffline(true);
@@ -192,7 +194,10 @@ try {
         assert.equal(await input.inputValue(), '切聊天时保留');
         assert.equal((await (await fetch(`${base}/test/count`)).json()).sends, 4, 'reconnect must not replay an enqueue');
 
-        await phone.locator('.nvui-remote-message').filter({ hasText: '模拟回复 3' }).first().click();
+        const floorMenu = text => phone.locator('.nvui-remote-message').filter({hasText:text}).first().getByRole('button',{name:'楼层操作',exact:true});
+        await phone.locator('.nvui-remote-message').filter({hasText:'模拟回复 3'}).first().locator('.nvui-remote-message-text').click();
+        assert.equal(await phone.locator('dialog.nvui-remote-detail').isHidden(), true);
+        await floorMenu('模拟回复 3').click();
         const detailDialog = phone.locator('dialog.nvui-remote-detail');
         await detailDialog.waitFor({ state: 'visible', timeout: 5000 });
         await detailDialog.getByRole('button', { name: '编辑电脑此楼', exact: true }).click();
@@ -213,7 +218,7 @@ try {
         let detailCounts = await (await fetch(`${base}/test/count`)).json();
         assert.deepEqual({ edits: detailCounts.edits, sends: detailCounts.sends }, { edits: 1, sends: 4 });
 
-        await phone.locator('.nvui-remote-message').filter({ hasText: '编辑后的回复 3' }).first().click();
+        await floorMenu('编辑后的回复 3').click();
         await detailDialog.waitFor({ state: 'visible', timeout: 5000 });
         await detailDialog.getByRole('button', { name: '删除电脑此楼', exact: true }).click();
         await detailDialog.getByRole('button', { name: '再点一次确认删除此楼', exact: true }).click();
@@ -223,9 +228,8 @@ try {
         detailCounts = await (await fetch(`${base}/test/count`)).json();
         assert.deepEqual({ edits: detailCounts.edits, deletes: detailCounts.deletes }, { edits: 1, deletes: 1 });
 
-        const rollButton = phone.getByRole('button', { name: '让电脑重新 Roll 最后一条回复', exact: true });
-        await rollButton.waitFor({ state: 'visible', timeout: 6000 });
-        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-recovery button')?.disabled, null, { timeout: 8000 });
+        await floorMenu('模拟回复 4').click();
+        const rollButton = detailDialog.getByRole('button', { name: /^让电脑(?:重新生成此楼|为此楼生成回复)$/ });
         await rollButton.click();
         await phone.waitForFunction(() => Array.from(document.querySelectorAll('.nvui-remote-message')).some((row) => row.textContent.includes('重 Roll 回复 1') && row.querySelector('img')?.naturalWidth > 0), null, { timeout: 20000 });
         await phone.waitForFunction(() => document.querySelector('.nvui-remote-notice')?.textContent.includes('电脑已完成重 Roll'), null, { timeout: 6000 });
@@ -233,12 +237,19 @@ try {
         assert.deepEqual({ sends: counts.sends, rolls: counts.rolls, deletes: counts.deletes, edits: counts.edits }, { sends: 4, rolls: 1, deletes: 1, edits: 1 });
         await pc.evaluate(() => window.__mockRefresh());
 
-        const deleteButton = phone.getByRole('button', { name: '删除电脑上的最后一条回复', exact: true });
-        await deleteButton.waitFor({ state: 'visible', timeout: 6000 });
-        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-recovery button:nth-child(2)')?.disabled, null, { timeout: 8000 });
-        await deleteButton.click();
-        await phone.waitForFunction(() => document.querySelector('.nvui-remote-recovery button:nth-child(2)')?.textContent.includes('再点一次确认删除'));
-        await deleteButton.click();
+        await floorMenu('重 Roll 回复 1').click();
+        const picker=detailDialog.getByRole('combobox',{name:'预览已有回复'});
+        await picker.selectOption('0');
+        assert.match(await detailDialog.locator('.nvui-remote-detail-text').innerText(), /已有旧回复/);
+        assert.equal(await rollButton.isDisabled(),true);
+        assert.equal(await detailDialog.getByRole('button',{name:'编辑电脑此楼'}).isDisabled(),true);
+        assert.equal(await detailDialog.getByRole('button',{name:'删除电脑此楼'}).isDisabled(),true);
+        assert.equal((await (await fetch(base+'/test/count')).json()).rolls,1);
+        await picker.selectOption('1');
+        assert.match(await detailDialog.locator('.nvui-remote-detail-text').innerText(), /重 Roll 回复 1/);
+        await detailDialog.getByRole('button',{name:'删除电脑此楼',exact:true}).click();
+        assert.match(await detailDialog.locator('.nvui-remote-delete-excerpt').innerText(), /重 Roll 回复 1/);
+        await detailDialog.getByRole('button',{name:'再点一次确认删除此楼',exact:true}).click();
         try {
             await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.innerText.includes('重 Roll 回复 1'), null, { timeout: 12000 });
         } catch (error) {
@@ -264,14 +275,14 @@ try {
             await pc.evaluate(() => window.__mockRefresh());
             await phoneRow(text).waitFor({state:'detached',timeout:3200});
         };
-        await phoneRow('模拟回复 1').click();
+        await floorMenu('模拟回复 1').click();
         await detailDialog.getByRole('button',{name:'删除电脑此楼',exact:true}).click();
         await removeEarlier('连续测试 1');
         await detailDialog.getByRole('button',{name:'再点一次确认删除此楼',exact:true}).click();
         await detailDialog.getByRole('alert').getByText(/楼已移动或修改/).waitFor();
         assert.equal((await (await fetch(base+'/test/count')).json()).deletes,3);
         await detailDialog.getByRole('button',{name:'返回遥控面板'}).click();
-        await phoneRow('模拟回复 2').click();
+        await floorMenu('模拟回复 2').click();
         await detailDialog.getByRole('button',{name:'编辑电脑此楼',exact:true}).click();
         const draft = detailDialog.getByRole('textbox',{name:'编辑此楼原文'});
         await draft.fill('错位后保留的草稿');
@@ -298,8 +309,9 @@ try {
             const inspect = route => { queries.push(route.request().postDataJSON().requestId); return route.continue(); };
             await phone.route(pattern,intercept);
             await phone.route(statusPattern,inspect);
+            await phone.locator('.nvui-remote-message').last().getByRole('button',{name:'楼层操作'}).click();
             await rollButton.click();
-            await phone.getByRole('button',{name:'查询／重试原楼层操作',exact:true}).click();
+            await detailDialog.getByRole('button',{name:'查询／重试原楼层操作',exact:true}).click();
             const name='重 Roll 回复 '+(received ? 3 : 2);
             await phoneRow(name).waitFor({state:'visible',timeout:12000});
             await phone.waitForFunction(name => [...document.querySelectorAll('.nvui-remote-message')].some(row => row.innerText.includes(name) && row.querySelector('img')?.naturalWidth),name,{timeout:12000});
@@ -377,6 +389,7 @@ try {
         assert.ok(Math.abs(afterLate.top - beforeLate.top) <= 1.5, JSON.stringify({ beforeLate, afterLate }));
         assert.equal(afterLate.connected, true);
         assert.equal(afterLate.articlesAdded, 0, 'late old image must update only its floor');
+        await page.getByRole('button',{name:'有新图片 ↓',exact:true}).waitFor();
         assert.ok(afterLate.loaded < afterLate.totalImages, JSON.stringify(afterLate));
 
         await fetch(`${base}/__control/append-reply`, { method: 'POST', body: JSON.stringify({ n: 2 }), headers: { 'Content-Type': 'application/json' } });
@@ -393,6 +406,7 @@ try {
         assert.ok(Math.abs(afterAppendAway.top - beforeLate.top) <= 1.5, JSON.stringify({ beforeLate, afterAppendAway }));
         assert.equal(afterAppendAway.connected, true);
         assert.ok(afterAppendAway.distanceBottom > 80);
+        await page.getByRole('button',{name:'有新回复 ↓',exact:true}).click();
 
         await page.evaluate(() => { const stream = document.querySelector('.nvui-remote-stream'); stream.scrollTop = stream.scrollHeight; });
         await page.waitForTimeout(100);
@@ -483,6 +497,9 @@ try {
         assert.equal(await phone.evaluate(() => window.__samePage), docId);
         assert.equal((await (await fetch(base + '/test/count')).json()).sends, 1);
         assert.equal(ids.length, 1);
+        if (!(await phone.locator('.nvui-remote-reader-details').evaluate(el=>el.open))) {
+            await phone.locator('.nvui-remote-reader-summary').click();
+        }
         await phone.getByRole('button', {name:'退出当前模式'}).click();
         assert.equal(await phone.getByText('本页模式：未启用').isVisible(),true);
         assert.equal(await phone.getByRole('button',{name:'手机遥控',exact:true}).getAttribute('aria-pressed'),'false');
@@ -490,7 +507,7 @@ try {
         await phoneCtx.close();
         await pcCtx.close();
     }
-    console.log(JSON.stringify({ ok: true, covered: ['mode-selection-and-blocker-reasons', '3-round-send-once', 'foreground-freshness-and-lost-send-receipt', 'draft', 'chat-context-and-binding', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
+    console.log(JSON.stringify({ ok: true, covered: ['mode-selection-and-blocker-reasons', '3-round-send-once', 'foreground-freshness-and-lost-send-receipt', 'draft', 'chat-context-and-binding', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'new-content-without-scroll-jump', 'scroll-anchor', 'follow-bottom'] }, null, 2));
 } finally {
     await browser.close();
     for (const child of hosts) child.kill();
