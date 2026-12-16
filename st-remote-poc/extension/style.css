@@ -6,7 +6,6 @@
 }
 .nvui-remote-actions {display:flex;flex-wrap:wrap;align-items:center;gap:var(--nvui-space-2);}
 .nvui-remote-actions[hidden],.nvui-remote-stream[hidden] {display:none;}
-.nvui-remote-compose .nvui-input {flex:1 0 100%;resize:vertical;}
 .nvui-remote-stream,.nvui-remote-logs {max-block-size:43dvh;overflow:auto;overscroll-behavior:contain;}
 .nvui-remote-chatpane.is-active {display:flex;flex:1 1 auto;flex-direction:column;block-size:100%;min-block-size:0;min-inline-size:0;max-inline-size:100%;}
 .nvui-panel-body:has(.nvui-remote-chatpane.is-active) {display:flex;overflow:hidden;}
@@ -35,7 +34,7 @@
 .nvui-remote-image {inline-size:100%;block-size:100%;max-inline-size:100%;max-block-size:55dvh;object-fit:contain;display:block;}
 .nvui-remote-picture-state {display:block;margin-block-start:var(--nvui-space-1);}
 .nvui-remote-picture .nvui-btn[hidden] {display:none;}
-dialog.nvui-remote-detail {inline-size:min(100%,720px);block-size:min(92dvh,900px);max-inline-size:100%;margin:auto;padding:var(--nvui-space-4);border:1px solid var(--nvui-glass-line);border-radius:var(--nvui-radius-xl);background:var(--nvui-bg);color:var(--nvui-text);overflow:auto;}
+dialog.nvui-remote-detail {box-sizing:border-box;inline-size:min(100%,720px);block-size:min(92dvh,900px);max-inline-size:100%;margin:auto;padding:var(--nvui-space-4);border:1px solid var(--nvui-glass-line);border-radius:var(--nvui-radius-xl);background:var(--nvui-bg);color:var(--nvui-text);overflow:auto;}
 dialog.nvui-remote-detail::backdrop {background:rgba(0,0,0,.45);}
 .nvui-remote-detail[open] {display:flex;flex-direction:column;gap:var(--nvui-space-3);}
 .nvui-remote-detail-header {display:flex;align-items:center;justify-content:space-between;gap:var(--nvui-space-2);}
@@ -45,8 +44,8 @@ dialog.nvui-remote-detail::backdrop {background:rgba(0,0,0,.45);}
 .nvui-remote-detail .nvui-btn[hidden] {display:none;}
 .nvui-remote-notice {margin-block-end:var(--nvui-space-2);padding:var(--nvui-space-2) var(--nvui-space-3);border:1px solid var(--nvui-accent);border-radius:var(--nvui-radius-sm);background:color-mix(in srgb,var(--nvui-accent) 12%,transparent);color:var(--nvui-text);overflow-wrap:anywhere;}
 .nvui-remote-notice[hidden] {display:none;}
-.nvui-remote-notice[data-kind="success"] {border-color:#2e9d68;background:rgba(46,157,104,.14);}
-.nvui-remote-notice[data-kind="error"] {border-color:#d05f58;background:rgba(208,95,88,.16);}
+.nvui-remote-notice[data-kind="success"] {border-color:var(--nvui-ok-line);background:var(--nvui-ok-bg);}
+.nvui-remote-notice[data-kind="error"] {border-color:var(--nvui-danger-line);background:var(--nvui-danger-bg);}
 .nvui-remote-detail-notice {flex:0 0 auto;}
 
 .nvui-remote-mode-label {margin:0 0 var(--nvui-space-2);font-weight:600;color:var(--nvui-text);}
@@ -97,4 +96,18 @@ dialog.nvui-remote-lightbox[open] {display:grid;place-items:center;}
 .nvui-remote-floor-heading {display:flex;align-items:center;justify-content:space-between;gap:var(--nvui-space-2);}
 .nvui-remote-floor-menu {min-inline-size:44px;min-block-size:36px;}
 .nvui-remote-swipe-label:not([hidden]) {display:flex;align-items:center;gap:var(--nvui-space-2);flex-wrap:wrap;}
-.nvui-remote-delete-excerpt {padding:var(--nvui-space-2);border-inline-start:2px solid #d05f58;overflow-wrap:anywhere;}
+.nvui-remote-delete-excerpt {padding:var(--nvui-space-2);border-inline-start:2px solid var(--nvui-danger);overflow-wrap:anywhere;}
+
+/* 详情和看图独立挂载，也使用 Kit 的局部主题令牌。 */
+.nvui-remote-detail .nvui-remote-detail-text {background:var(--nvui-bg-2);}
+.nvui-remote-detail .nvui-remote-detail-header > .nvui-btn {flex-shrink:0;}
+@media (max-width:600px) {
+    dialog.nvui-remote-detail {
+        border-radius: var(--nvui-radius-lg);
+        inline-size: calc(100% - 16px);
+        padding: var(--nvui-space-3);
+    }
+    .nvui-remote-detail .nvui-btn {min-block-size:44px;white-space:normal;}
+    .nvui-remote-detail .nvui-remote-detail-header > .nvui-btn {max-inline-size:50%;}
+    .nvui-remote-detail-editor {font-size:16px;}
+}

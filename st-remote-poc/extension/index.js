@@ -12,7 +12,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.16';
+const VERSION = '0.1.17';
 const SWITCH_PROTOCOL = 1;
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
@@ -164,11 +164,12 @@ const request = (route, target, extra = {}, signal) => post('/api/plugins/st-rem
 const readChat = async (target, signal) => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }, signal));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: VERSION,
+    id: 'st-remote-poc', title: 'st-remote', version: VERSION,
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
     onClose: onPanelClose,
 });
+panel.dialog.classList.add('st-remote-workspace');
 const launcher = btn('st-remote · 跨设备遥控', () => {
     panel.open();
     update();
@@ -177,7 +178,7 @@ const launcher = btn('st-remote · 跨设备遥控', () => {
 launcher.id = 'st-remote-poc-open';
 const dock = document.querySelector('#extensionsMenu') ?? document.querySelector('#extensions_settings2');
 (dock ?? document.body).append(launcher);
-const connected = node('p', 'nvui-remote-state', '未启用。请先打开已保存的单人测试聊天。');
+const connected = node('p', 'nvui-remote-state', '未启用。请先打开一个已保存的单人聊天。');
 connected.setAttribute('role', 'status');
 const notice = node('div', 'nvui-remote-notice');
 notice.hidden = true;
@@ -229,10 +230,12 @@ const input = node('textarea', 'nvui-input');
 input.placeholder = '发给电脑酒馆（纯文本）';
 input.setAttribute('aria-label', '发给电脑酒馆');
 input.maxLength = 4000;
-input.rows = 3;
+input.rows = 2;
 const submit = btn('发送到电脑', () => void submitMessage(), true);
 const composer = node('div', 'nvui-remote-actions nvui-remote-compose');
-composer.append(input, submit);
+const composeRow = node('div', 'nvui-remote-compose-row');
+composeRow.append(input, submit);
+composer.append(composeRow);
 input.addEventListener('input', () => { if (!retry && !restoredPending) rememberDraft(input.value); });
 const clearPending = btn('已核对电脑，解除发送限制', () => {
     if (!restoredPending || !sameChat(pinned, current())) return;
@@ -298,11 +301,9 @@ const readerDetails = node('details', 'nvui-remote-reader-details');
 const readerSummary = node('summary', 'nvui-remote-reader-summary');
 readerDetails.open = true;
 readerDetails.append(readerSummary, modeLabel, roleBar, pageInfo.list);
-panel.addNode('chat', readerDetails);
-panel.addNode('chat', boundSection);
-panel.addNode('chat', switchProgress);
-panel.addNode('chat', connected);
-panel.addNode('chat', notice);
+const readerHeader = node('div', 'nvui-remote-reader-header');
+readerHeader.append(readerDetails, boundSection, switchProgress, connected, notice);
+panel.addNode('chat', readerHeader);
 const newContent = btn('有新内容 ↓', jumpToNewContent);
 newContent.classList.add('nvui-remote-new-content');
 newContent.hidden = true;
@@ -312,22 +313,26 @@ const later = btn('较新的楼层', () => browseHistory(1));
 const latest = btn('回到最新', () => browseHistory(0));
 const historyRange = node('span', 'nvui-remote-history-range');
 historyBar.hidden = true;
-historyBar.append(earlier, later, latest, historyRange);
+const historyButtons = node('div', 'nvui-remote-history-buttons');
+historyButtons.append(earlier, later, latest);
+historyBar.append(historyRange, historyButtons);
 panel.addNode('chat', historyBar);
 panel.addNode('chat', stream);
 panel.addNode('chat', newContent);
 panel.addNode('chat', recoveryBar);
 panel.addNode('chat', composer);
-stream.closest('.nvui-tabpane')?.classList.add('nvui-remote-chatpane');
+const chatPane = stream.closest('.nvui-tabpane');
+chatPane.classList.add('nvui-remote-chatpane');
 const versionInfo = node('p', 'nvui-remote-version');
-const changesLink = node('a', '', '查看版本更新记录');
+const changesLink = node('a', 'nvui-remote-changes', '查看版本更新记录');
 changesLink.href = 'https://github.com/zgy-team/st-remote/blob/main/st-remote-poc/CHANGELOG.md';
 changesLink.target = '_blank';
 changesLink.rel = 'noopener noreferrer';
-panel.addNode('logs', versionInfo);
-panel.addNode('logs', changesLink);
+const logHeader = node('div', 'nvui-remote-log-head');
+logHeader.append(versionInfo, changesLink);
+panel.addNode('logs', logHeader);
 const list = node('pre', 'nvui-remote-logs');
-const logBar = node('div', 'nvui-remote-actions');
+const logBar = node('div', 'nvui-remote-actions nvui-remote-log-tools');
 const filter = node('select', 'nvui-input');
 filter.setAttribute('aria-label', '日志筛选');
 for (const [value, label] of [['all', '全部'], ['job', '仅任务'], ['view', '仅手机画面'], ['error', '仅提示与失败']]) {
@@ -337,7 +342,7 @@ for (const [value, label] of [['all', '全部'], ['job', '仅任务'], ['view', 
 }
 filter.addEventListener('change', () => { logDirty = true; renderLog(); });
 logBar.append(filter, btn('导出脱敏 JSON', exportLog), btn('清除本页日志', () => { localLog.length = 0; logDirty = true; scheduleLogRender(); }));
-panel.addNode('logs', node('p', '', '任务回执和手机画面分开记录。手机画面不带任务编号，不能仅凭此判断某轮成功；请核对对应楼层和 swipe。日志不记录正文、图片地址、账号名或密钥。'));
+panel.addNode('logs', node('p', 'nvui-remote-log-help', '任务回执和手机画面分开记录。手机画面不带任务编号，不能仅凭此判断某轮成功；请核对对应楼层和 swipe。日志不记录正文、图片地址、账号名或密钥。'));
 panel.addNode('logs', logBar);
 panel.addNode('logs', list);
 panel.panel.addEventListener('click', (event) => {
@@ -738,6 +743,7 @@ function update() {
     const same = sameChat(pinned, target);
     const names = pageNames(c, target);
     showContext(pageInfo, names);
+    if (chatPane.dataset.remoteMode !== mode) chatPane.dataset.remoteMode = mode;
     const summary = ({off:'未启用', worker:'电脑接单', phone:'手机遥控'}[mode]) + ' · ' + names.card + ' / ' + names.chat;
     setText(readerSummary, summary);
     if (readerSummary.title !== summary) readerSummary.title = summary;
@@ -778,13 +784,24 @@ function update() {
             (observation.ready ? '可让电脑切到当前聊天；确认前仍绑定原聊天。' : deskHint(observation.workerBlocker) || '请等电脑空闲后再切聊。') :
             '电脑仍停在原聊天；请确认接单并同步更新插件。') :
         '已切换聊天。请切回原聊天，或退出当前模式后再重新启用。';
+    const localBlocker = mode === 'worker' && !busy && same ? deskBlocker(pinned) : '';
     const basis = !same ? mismatchHint : mode === 'phone' ? phoneStatus(last, active) :
-        (busy ? deskHint('BUSY') : deskHint(deskBlocker(pinned)) ||
+        (busy ? deskHint('BUSY') : deskHint(localBlocker) ||
             (observation?.ready && !latestError ? '电脑可接单，可以用手机发送消息。' : '正在确认电脑接单状态…'));
     setText(connected, mode === 'off' ? '在电脑选「电脑接单」；在手机打开同一个聊天，选「手机遥控」。' :
         basis +
         (latestError && latestError !== 'OFFLINE' ? ' · ' + (CODES[latestError] ?? latestError) : ''));
     const fresh = phoneSync === 'current' && !document.hidden && navigator.onLine !== false;
+    let tone = 'neutral';
+    if (mode !== 'off') {
+        const phoneWarning = mode === 'phone' && (navigator.onLine === false ||
+            phoneSync === 'stale' || retry || recoveryRetry || restoredPending);
+        const inProgress = mode === 'phone' ? sending || active || !fresh : busy;
+        if (!same || latestError || phoneWarning) tone = 'warn';
+        else if (inProgress) tone = 'info';
+        else if (observation?.ready && !localBlocker) tone = 'ok';
+    }
+    if (connected.dataset.tone !== tone) connected.dataset.tone = tone;
     const disabled = !fresh || sending || !!recoveryRetry || !!restoredPending || !!chatSwitch || !same || !hasRendered || (retry === null && (!observation?.ready || active));
     if (submit.disabled !== disabled) submit.disabled = disabled;
     setText(submit, retry ? '查询／重试原请求' : '发送到电脑');
@@ -835,7 +852,8 @@ function setRole(next) {
     input.value = '';
     draftScope = '';
     restoredPending = null;
-    readerDetails.open = next !== 'phone' || !matchMedia('(max-width: 600px)').matches;
+    const focusMode = roleBar.contains(document.activeElement);
+    readerDetails.open = next !== 'phone';
     readerContent = new Map();
     pendingContent = null;
     historicalReader = false;
@@ -852,8 +870,13 @@ function setRole(next) {
     stream.replaceChildren();
     scrollAnchor = null; followingBottom = true;
     log(next === 'worker' ? 'WORKER_ARMED' : next === 'phone' ? 'REMOTE_OPEN' : 'DISARMED');
-    notify(next === 'worker' ? 'WORKER_ARMED' : next === 'phone' ? 'REMOTE_OPEN' : 'DISARMED', '', 'info');
+    // 模式和就绪状态已在顶部，不插入会暂时缩短阅读区的重复提示。
+    clearTimeout(noticeTimer);
+    noticeTimer = 0;
+    notice.hidden = true;
+    setText(notice, '');
     update();
+    if (focusMode && next === 'phone') readerSummary.focus({ preventScroll:true });
     if (next !== 'off') requestTick();
 }
 function canRequestChatSwitch(target) {
@@ -1571,8 +1594,10 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         const user = message.isUser;
         const display = formattedText(message, { key:entry.key, raw:m.mes }, generation);
         const prev = visibleRows.get(entry.key);
-        const view = prev ?? { key:entry.key, section:node('article','nvui-remote-message'), title:node('strong'), text:node('div','nvui-remote-message-text'), pictures:new Map() };
+        const view = prev ?? { key:entry.key, section:node('article','nvui-remote-message'), title:node('strong', 'nvui-remote-floor-author'), text:node('div','nvui-remote-message-text'), pictures:new Map() };
         view.messageId = entry.messageId;
+        const speaker = user ? 'user' : message.isNarrator ? 'narrator' : 'reply';
+        if (view.section.dataset.speaker !== speaker) view.section.dataset.speaker = speaker;
         if (!prev) {
             const menu = btn('⋯', () => openFloorDetail(view.messageId));
             menu.classList.add('nvui-remote-floor-menu');
