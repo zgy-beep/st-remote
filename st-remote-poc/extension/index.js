@@ -12,7 +12,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.15';
+const VERSION = '0.1.16';
 const SWITCH_PROTOCOL = 1;
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({

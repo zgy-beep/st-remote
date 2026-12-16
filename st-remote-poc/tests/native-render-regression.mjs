@@ -115,7 +115,7 @@ try {
             { ...base, id:'fixture-style-green', scriptName:'显示卡片绿色', findRegex:'/REMOTE_STYLE_GREEN/g',
                 replaceString:'<style>.reader-fixture { color: rgb(26, 122, 64); padding: 7px; border-radius: 13px; }</style><div class="reader-fixture" data-reader-fixture="green">绿色卡片正文</div>' },
             { ...base, id:'fixture-style-purple', scriptName:'显示卡片紫色', findRegex:'/REMOTE_STYLE_PURPLE/g',
-                replaceString:'<style>.reader-fixture { color: rgb(129, 30, 190); padding: 11px; border-radius: 17px; }</style><div class="reader-fixture" data-reader-fixture="purple">紫色卡片正文</div>' },
+                replaceString:'<style>.reader-fixture { color: rgb(129, 30, 190); padding: 11px; border-radius: 17px; min-width: 1100px; white-space: nowrap; }</style><div class="reader-fixture" data-reader-fixture="purple"><p>紫色卡片正文</p></div>' },
             { ...base, id: 'fixture-global', scriptName: 'Fixture global display-only', findRegex: '/GLOBAL_SECRET_SHOULD_HIDE/g', replaceString: '[全局显示生效]' },
             // Exact shape of Baobaohui's managed display script.
             { ...base, id: 'bbi-image-tag-slot', scriptName: '柏宝绘 · 生图标签占位', findRegex: '/<bbi_image>[\\s\\S]+?<\\/bbi_image>/gi', replaceString: '<div data-bbi-slot=""></div>' },
@@ -169,6 +169,23 @@ try {
     });
     assert.deepEqual(initial.styleGreen,{color:'rgb(26, 122, 64)',padding:'7px',radius:'13px'});
     assert.deepEqual(initial.stylePurple,{color:'rgb(129, 30, 190)',padding:'11px',radius:'17px'});
+    const wide = await page.evaluate(() => {
+        const stream = document.querySelector('.nvui-remote-stream');
+        const item = stream.querySelector('[data-reader-fixture="purple"]');
+        const body = item.closest('.nvui-remote-message-text');
+        const other = stream.querySelector('[data-reader-fixture="green"]');
+        const anchorX = other.getBoundingClientRect().left;
+        const top = stream.scrollTop;
+        body.scrollLeft = 100;
+        const localX=body.scrollLeft, movedOther=other.getBoundingClientRect().left-anchorX, movedY=stream.scrollTop-top;
+        body.scrollLeft = 0;
+        return {localX,movedOther,movedY,width:stream.scrollWidth-stream.clientWidth,wrap:getComputedStyle(item.querySelector('p')).whiteSpace,card:item.getBoundingClientRect().width,body:body.clientWidth,scrollWidth:body.scrollWidth,overflow:getComputedStyle(body).overflowX,innerWidth};
+    });
+    assert.ok(wide.localX > 0,JSON.stringify(wide));
+    assert.equal(wide.width,0,JSON.stringify(wide));
+    assert.equal(wide.movedOther,0);
+    assert.equal(wide.movedY,0);
+    assert.equal(wide.wrap,'nowrap');
     const greenFloor = page.locator('.nvui-remote-message').filter({hasText:'绿色卡片正文'});
     await greenFloor.getByRole('button',{name:'楼层操作',exact:true}).evaluate(button => button.click());
     const greenDetail = page.getByRole('dialog',{name:'楼层消息详情与编辑'});
