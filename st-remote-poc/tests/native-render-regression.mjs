@@ -12,7 +12,7 @@ const dataRoot = process.env.ST_REAL_DATA || path.join(process.env.TEMP || '', '
 const cardPng = process.env.ST_CARD_PNG || 'T:/Github/SillyTavern/APP/SillyTavern/default/content/default_Seraphina.png';
 if (!fs.existsSync(path.join(dataRoot, 'default-user'))) throw new Error('ST_REAL_DATA must point to the initialized isolated data root');
 const here = path.dirname(fileURLToPath(import.meta.url));
-const extensionRoot = path.resolve(here, '../extension');
+const extensionRoot = path.resolve(process.env.ST_REMOTE_EXT_ROOT || path.join(here, '../extension'));
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'T:/Github/SillyTavern/Plugins/ui-kit/node_modules/playwright-core');
 const chromePath = process.env.CHROMIUM_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -39,12 +39,12 @@ const rows = [
     { name: '测试用户', is_user: true, mes: '普通用户文本', send_date: 'native-u1' },
     {
         name: '测试角色', is_user: false, swipe_id: 0, send_date: 'native-a1',
-        mes: `正常正文第一段。\n\n**Markdown 加粗有效**\n\nGLOBAL_SECRET_SHOULD_HIDE\n\nCHARACTER_SECRET_SHOULD_HIDE\n\n${depthToken}\n\n${currentTag}`,
+        mes: `正常正文第一段。\n\n**Markdown 加粗有效**\n\nREMOTE_STYLE_GREEN\n\nGLOBAL_SECRET_SHOULD_HIDE\n\nCHARACTER_SECRET_SHOULD_HIDE\n\n${depthToken}\n\n${currentTag}`,
         extra: { bbiImage: { 0: { current: [{ status: 'ready', path: '/user/images/native_current.png', prompt: currentTag, createdAt: 1, slotSeq: 0 }] } } },
     },
     {
         name: '测试角色', is_user: false, swipe_id: 1, send_date: 'native-a2',
-        mes: `当前 swipe 的正文。\n\n${currentTag}`,
+        mes: `当前 swipe 的正文。\n\nREMOTE_STYLE_PURPLE\n\n${currentTag}`,
         extra: { bbiImage: {
             0: { old: [{ status: 'ready', path: '/user/images/native_old.png', prompt: oldTag, createdAt: 1, slotSeq: 0 }] },
             1: { current: [{ status: 'ready', path: '/user/images/native_current.png', prompt: currentTag, createdAt: 2, slotSeq: 0 }] },
@@ -73,6 +73,9 @@ try {
         body: JSON.stringify({ epoch: 'a'.repeat(32), online: true, ready: true, jobs: [], chatVersion }),
     }));
 
+    // 阻止与渲染无关的公共服务请求，测试机不需要模型或账户。
+    await page.route('**/api/horde/status', route => route.fulfill({json:{ok:false}}));
+    await page.route('**/api/horde/text-models', route => route.fulfill({json:[]}));
     await page.goto(`${url}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForFunction(() => typeof window.SillyTavern?.getContext === 'function', null, { timeout: 60000 });
     await page.waitForTimeout(1500);
@@ -81,7 +84,13 @@ try {
         await welcomeInput.fill('远程测试');
         await page.locator('.popup-button-ok').first().click();
     }
-    await page.waitForFunction(() => (window.SillyTavern.getContext().characters?.length || 0) > 0, null, { timeout: 30000 });
+    // Wait for the test card via the real native character loader, independent
+    // of the timing of first-run welcome flows on an isolated server.
+    await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        if (!c.characters.some(item => item.avatar === '角色.png')) await c.getCharacters();
+    });
+    await page.waitForFunction(() => window.SillyTavern.getContext().characters.some(item => item.avatar === '角色.png'), null, { timeout: 30000 });
     const selected = await page.evaluate(async ({ chat }) => {
         const c = window.SillyTavern.getContext();
         let index = c.characters.findIndex((item) => item.avatar === '角色.png');
@@ -101,7 +110,12 @@ try {
         const settings = c.extensionSettings;
         settings.disabledExtensions = (settings.disabledExtensions || []).filter((name) => name !== 'regex');
         const base = { trimStrings: [], placement: [1, 2, 3], disabled: false, markdownOnly: true, promptOnly: false, runOnEdit: true, substituteRegex: 0, minDepth: null, maxDepth: null };
+        c.powerUserSettings.encode_tags = false;
         settings.regex = [
+            { ...base, id:'fixture-style-green', scriptName:'显示卡片绿色', findRegex:'/REMOTE_STYLE_GREEN/g',
+                replaceString:'<style>.reader-fixture { color: rgb(26, 122, 64); padding: 7px; border-radius: 13px; }</style><div class="reader-fixture" data-reader-fixture="green">绿色卡片正文</div>' },
+            { ...base, id:'fixture-style-purple', scriptName:'显示卡片紫色', findRegex:'/REMOTE_STYLE_PURPLE/g',
+                replaceString:'<style>.reader-fixture { color: rgb(129, 30, 190); padding: 11px; border-radius: 17px; }</style><div class="reader-fixture" data-reader-fixture="purple">紫色卡片正文</div>' },
             { ...base, id: 'fixture-global', scriptName: 'Fixture global display-only', findRegex: '/GLOBAL_SECRET_SHOULD_HIDE/g', replaceString: '[全局显示生效]' },
             // Exact shape of Baobaohui's managed display script.
             { ...base, id: 'bbi-image-tag-slot', scriptName: '柏宝绘 · 生图标签占位', findRegex: '/<bbi_image>[\\s\\S]+?<\\/bbi_image>/gi', replaceString: '<div data-bbi-slot=""></div>' },
@@ -117,14 +131,14 @@ try {
         ];
         return { scripts: settings.regex.length, allowed: settings.character_allowed_regex.slice() };
     }, { avatar: selected.avatar });
-    assert.equal(configured.scripts, 4);
+    assert.equal(configured.scripts, 6);
 
     const beforeRaw = await page.evaluate(() => window.SillyTavern.getContext().chat.map((row) => row.mes));
     await page.addStyleTag({ url: `${url}/scripts/extensions/third-party/st-remote-poc/style.css` });
     await page.addScriptTag({ type: 'module', url: `${url}/scripts/extensions/third-party/st-remote-poc/index.js` });
     await page.waitForSelector('#st-remote-poc-open', { state: 'attached' });
     await page.evaluate(() => document.querySelector('#st-remote-poc-open').click());
-    await page.getByRole('button', { name: '手机遥控', exact: true }).click();
+    await page.getByRole('button', { name: '手机遥控', exact: true }).evaluate(button => button.click());
     await page.waitForFunction(() => document.querySelectorAll('.nvui-remote-message').length === 3, null, { timeout: 15000 });
     await page.waitForFunction(() => Array.from(document.querySelectorAll('.nvui-remote-message')).every((row) => {
         const image = row.querySelector('.nvui-remote-image');
@@ -134,7 +148,15 @@ try {
     const initial = await page.evaluate(() => {
         const stream = document.querySelector('.nvui-remote-stream');
         const rows = Array.from(document.querySelectorAll('.nvui-remote-message'));
+        const styleOf = name => {
+            const item = stream.querySelector(`[data-reader-fixture="${name}"]`);
+            if (!item) return null;
+            const css = getComputedStyle(item);
+            return {color:css.color, padding:css.paddingTop, radius:css.borderTopLeftRadius};
+        };
         return {
+            styleGreen:styleOf('green'),
+            stylePurple:styleOf('purple'),
             text: stream.innerText,
             html: stream.innerHTML,
             titles: Array.from(stream.querySelectorAll('*')).map((el) => el.getAttribute('title') || '').join('\n'),
@@ -145,6 +167,13 @@ try {
             logs: document.querySelector('.nvui-remote-logs')?.textContent || '',
         };
     });
+    assert.deepEqual(initial.styleGreen,{color:'rgb(26, 122, 64)',padding:'7px',radius:'13px'});
+    assert.deepEqual(initial.stylePurple,{color:'rgb(129, 30, 190)',padding:'11px',radius:'17px'});
+    const greenFloor = page.locator('.nvui-remote-message').filter({hasText:'绿色卡片正文'});
+    await greenFloor.getByRole('button',{name:'楼层操作',exact:true}).evaluate(button => button.click());
+    const greenDetail = page.getByRole('dialog',{name:'楼层消息详情与编辑'});
+    assert.equal(await greenDetail.locator('[data-reader-fixture="green"]').evaluate(el=>getComputedStyle(el).color),'rgb(26, 122, 64)');
+    await greenDetail.getByRole('button',{name:'返回遥控面板',exact:true}).evaluate(button => button.click());
     assert.match(initial.text, /正常正文第一段/);
     assert.equal(initial.strong, 'Markdown 加粗有效');
     assert.match(initial.text, /\[全局显示生效\]/);
@@ -172,11 +201,12 @@ try {
             };
         });
     });
-    for (const item of parity) assert.equal(item.remote, item.native, `initial snapshot pipeline differs from native messageFormatting for row ${item.index}`);
+    const nativePrefix = html => html.replace(/\.nvui-remote-message-text:where\(\[data-st-remote-css="\d+"\]\) /g,'.mes_text ');
+    for (const item of parity) assert.equal(nativePrefix(item.remote), item.native, `initial snapshot pipeline differs from native messageFormatting for row ${item.index}`);
 
     await page.evaluate(() => {
         const c = window.SillyTavern.getContext();
-        c.extensionSettings.regex[0].replaceString = '[全局显示已更新]';
+        c.extensionSettings.regex.find(rule=>rule.id==='fixture-global').replaceString = '[全局显示已更新]';
     });
     await page.waitForFunction(() => document.querySelector('.nvui-remote-stream')?.innerText.includes('[全局显示已更新]'), null, { timeout: 6000 });
     const updated = await page.evaluate(() => ({
@@ -242,7 +272,7 @@ try {
     const fileText = fs.readFileSync(chatFilePath, 'utf8');
     assert.ok(fileText.includes(depthToken) && fileText.includes(narratorToken), 'remote raw chat stays unchanged');
 
-    await page.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).click();
+    await page.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).evaluate(button => button.click());
     const logText = await page.locator('.nvui-remote-logs').innerText();
     for (const forbidden of ['GLOBAL_SECRET_SHOULD_HIDE', 'CHARACTER_SECRET_SHOULD_HIDE', 'native current prompt', 'native old prompt', '正常正文第一段', depthToken, narratorToken]) {
         assert.ok(!logText.includes(forbidden), `log leaked ${forbidden}`);

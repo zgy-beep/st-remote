@@ -12,7 +12,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.14';
+const VERSION = '0.1.15';
 const SWITCH_PROTOCOL = 1;
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
@@ -33,6 +33,7 @@ const HISTORY_CHUNK = 2;
 const localLog = [];
 const seen = new Set();
 const displayCache = new Map();
+let displayScopeSequence = 0;
 const imageRatios = new Map();
 let mode = 'off', pinned = null, pinnedNames = null, busy = false, sending = false, retry = null;
 let recoveryRetry = null, chatSwitch = null;
@@ -471,6 +472,7 @@ function closeFloorDetail() {
     activeSwipe = viewingSwipe = 0;
     detailIndex = -1; detailRef = null; detailOriginal = '';
     detailView.replaceChildren();
+    delete detailView.dataset.stRemoteCss;
     detailNotice.hidden = true;
     detailNotice.textContent = '';
     endDetailEdit();
@@ -492,6 +494,7 @@ function openFloorDetail(index) {
     detailTitle.textContent = `第 ${index + 1} 楼 · ${name}`;
     detailView.replaceChildren();
     detailView.className = `nvui-remote-message-text nvui-remote-detail-text nvui-remote-message-text--${view.displayMode}`;
+    detailView.dataset.stRemoteCss = view.text.dataset.stRemoteCss;
     if (view.displayMode === 'html') detailView.innerHTML = view.text.innerHTML;
     else detailView.textContent = view.text.textContent;
     activeSwipe = viewingSwipe = Number.isSafeInteger(row.swipe_id) && row.swipe_id >= 0 ? row.swipe_id : 0;
@@ -536,6 +539,7 @@ function previewSwipe() {
     const message = describeSnapshotMessage(rows, detailIndex, snapshotDepthMap(rows));
     const display = formattedText(message, {key:`preview:${detailIndex}:${i}`,raw}, currentGeneration);
     detailView.className = `nvui-remote-message-text nvui-remote-detail-text nvui-remote-message-text--${display.mode}`;
+    detailView.dataset.stRemoteCss = display.styleScope;
     if (display.mode === 'html') detailView.innerHTML = display.html;
     else detailView.textContent = display.text;
     update();
@@ -1439,11 +1443,15 @@ function formattedText(message, entry, generation) {
     const signature = displaySignature(entry.raw, depthAwareMessage(message), generation);
     const hit = displayCache.get(entry.key);
     if (hit?.signature === signature) return { signature, ...hit.result };
-    const result = renderDisplayMessage(entry.raw, message, {
-        format: (raw) => formatSnapshotMessage(raw, message, ctx()),
-        filterOnly: displayFilter,
-        sanitize: (html) => sanitizeSnapshotHtml(html, ctx()),
-    });
+    const styleScope = hit?.result.styleScope ?? String(++displayScopeSequence);
+    const result = {
+        ...renderDisplayMessage(entry.raw, message, {
+            format: (raw) => formatSnapshotMessage(raw, message, ctx(), styleScope),
+            filterOnly: displayFilter,
+            sanitize: (html) => sanitizeSnapshotHtml(html, ctx(), styleScope),
+        }),
+        styleScope,
+    };
     displayCache.set(entry.key, { signature, result });
     if (result.degraded) {
         const code = result.blocked ? 'DISPLAY_BLOCKED' : 'DISPLAY_FALLBACK';
@@ -1578,6 +1586,7 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         if (view.displaySignature !== display.signature || view.displayMode !== display.mode) {
             view.text.classList.toggle('nvui-remote-message-text--html', display.mode === 'html');
             view.text.classList.toggle('nvui-remote-message-text--text', display.mode === 'text');
+            view.text.dataset.stRemoteCss = display.styleScope;
             if (display.mode === 'html') view.text.innerHTML = display.html;
             else view.text.textContent = display.text;
             view.displaySignature = display.signature;

@@ -9,7 +9,7 @@ import { getRegexedString } from '/scripts/extensions/regex/engine.js';
 import { canUseNegativeLookbehind, escapeHtml, escapeRegex } from '/scripts/utils.js';
 import { decodeStyleTags, encodeStyleTags } from '/scripts/chats.js';
 
-export function sanitizeSnapshotHtml(mes, c) {
+export function sanitizeSnapshotHtml(mes, c, styleScope) {
     void c;
     const config = {
         RETURN_DOM: false,
@@ -20,11 +20,16 @@ export function sanitizeSnapshotHtml(mes, c) {
     };
     mes = encodeStyleTags(mes);
     mes = DOMPurify.sanitize(mes, config);
-    mes = decodeStyleTags(mes, { prefix: '.mes_text ' });
+    // Use SillyTavern's CSS sanitizer but scope regular selectors to the actual
+    // remote message, not the native chat container (which isn't present here).
+    const prefix = typeof styleScope === 'string' && /^\d+$/.test(styleScope)
+        ? `.nvui-remote-message-text:where([data-st-remote-css="${styleScope}"]) `
+        : '.mes_text ';
+    mes = decodeStyleTags(mes, { prefix });
     return mes;
 }
 
-export function formatSnapshotMessage(raw, message, c) {
+export function formatSnapshotMessage(raw, message, c, styleScope) {
     let mes = String(raw ?? '');
     if (!mes) return '';
     const power = c.powerUserSettings ?? {};
@@ -102,5 +107,5 @@ export function formatSnapshotMessage(raw, message, c) {
         mes = mes.replace(new RegExp(`(^|\\n)${escapeRegex(ch_name)}:`, 'g'), '$1');
     }
 
-    return sanitizeSnapshotHtml(mes, c);
+    return sanitizeSnapshotHtml(mes, c, styleScope);
 }
