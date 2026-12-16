@@ -9,9 +9,11 @@ const initial = {mes:'测试开场',name:'测试角色',is_user:false,send_date:
 const chat=[initial];
 const chatsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'st-remote-mock-'));
 fs.mkdirSync(path.join(chatsRoot, 'poc'), {recursive:true});
-const chatFile = path.join(chatsRoot, 'poc', '测试.jsonl');
-const persist = () => fs.writeFileSync(chatFile, [{chat_metadata:{}},...chat].map(row=>JSON.stringify(row)).join('\n')+'\n');
-persist();
+const other = [{mes:'第二条聊天的开场',name:'测试角色',is_user:false,send_date:'other-start'}];
+const savedChats = new Map([['测试',chat],['第二条聊天',other]]);
+const persist = (title='测试') => fs.writeFileSync(path.join(chatsRoot,'poc',title+'.jsonl'),
+ [{chat_metadata:{}},...savedChats.get(title)].map(row=>JSON.stringify(row)).join('\n')+'\n');
+persist(); persist('第二条聊天');
 const html=`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/ext/style.css"></head>
 <body><div id="chat"></div><div id="extensions_settings2"></div><textarea id="send_textarea"></textarea><script type="module">
 import {getChat} from '/script.js';
@@ -41,7 +43,14 @@ const localEvents = new EventTarget();
 const eventTypes = { CHAT_CHANGED:'chat_changed' };
 const eventSource = { on:(name,fn)=>localEvents.addEventListener(name,fn) };
 window.__mockChatChanged = () => localEvents.dispatchEvent(new Event(eventTypes.CHAT_CHANGED));
-window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png',name:'<测试角色卡>'}],characterId:0,chatId:'测试',chat:rows,onlineStatus:'okay',eventTypes,eventSource,getCurrentChatId:()=> '测试',deleteMessage,generate,getRequestHeaders:()=>({'Content-Type':'application/json'})})};
+const openCharacterChat=async title=>{
+    window.__mockSwitchCount = (window.__mockSwitchCount || 0) + 1;
+    window.__mockChatTitle=title;
+    await refreshRows();
+    window.__mockChatChanged();
+};
+window.__mockPickChat=title=>{window.__mockChatTitle=title;window.__mockChatChanged();};
+window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png',name:'<测试角色卡>'}],characterId:0,chatId:window.__mockChatTitle ?? '测试',chat:rows,onlineStatus:'okay',eventTypes,eventSource,getCurrentChatId:()=> window.__mockChatTitle ?? '测试',openCharacterChat,deleteMessage,generate,getRequestHeaders:()=>({'Content-Type':'application/json'})})};
 window.__mockRefresh=refreshRows;
 renderNativeChat();
 await import('/ext/index.js');
@@ -53,14 +62,14 @@ function escapeDisplay(value){return String(value).replace(/&/g,'&amp;').replace
 export const converter={makeHtml(mes){return '<p>'+escapeDisplay(String(mes).trim()).replace(/\n/g,'<br>')+'</p>';}};
 `;
 const code=formatter+`
-export const getChat=async()=> (await (await fetch('/api/chats/get',{method:'POST'})).json()).slice(1);
+export const getChat=async()=> (await (await fetch('/api/chats/get',{method:'POST',body:JSON.stringify({file_name:window.__mockChatTitle ?? '测试'})})).json()).slice(1);
 let busy=false;
 export const isGenerating=()=>busy;
 export async function sendTextareaMessage() {
  const field=document.querySelector('#send_textarea');
  const value=field.value; field.value=''; busy=true;
  try {
-  const result=await fetch('/test/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({value,mode:new URLSearchParams(location.search).get('mode')})});
+  const result=await fetch('/test/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({value,mode:new URLSearchParams(location.search).get('mode'),title:window.__mockChatTitle ?? '测试'})});
   if(!result.ok) throw Error('MOCK_FAILED');
   const ctx=window.SillyTavern.getContext(); ctx.chat.splice(0,ctx.chat.length,...await getChat());
   setTimeout(async()=>{ctx.chat.splice(0,ctx.chat.length,...await getChat());},1500);
@@ -78,11 +87,14 @@ http.createServer(async (req,res)=>{
   const body=JSON.parse(raw||'{}');
   if(url.pathname==='/test/send'){
    if(body.mode!=='pc'){res.statusCode=400;return json({error:'WRONG_HOST'});}
+   const title=body.title ?? '测试';
+   const targetChat=savedChats.get(title);
+   if(!targetChat){res.statusCode=400;return json({error:'NO_CHAT'});}
    const n=++sends;
-   chat.push({is_user:true,name:'你',mes:body.value,send_date:'u'+n});
-    chat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
-    persist();
-    setTimeout(()=>{const m=chat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist();},Number(process.env.ST_REMOTE_MOCK_IMAGE_DELAY) || 1300);
+   targetChat.push({is_user:true,name:'你',mes:body.value,send_date:'u'+n});
+    targetChat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
+    persist(title);
+    setTimeout(()=>{const m=targetChat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist(title);},Number(process.env.ST_REMOTE_MOCK_IMAGE_DELAY) || 1300);
     return json({ok:true});
    }
    if(url.pathname==='/test/delete'){
@@ -110,7 +122,11 @@ http.createServer(async (req,res)=>{
   res.status=(n)=>{res.statusCode=n;return res;};res.set=(...x)=>res.setHeader(...x);res.json=json;
   return routes.get(url.pathname)({user:{profile:{handle:'tester'},directories:{chats:chatsRoot}},body},res);
  }
- if(url.pathname==='/api/chats/get')return json([{chat_metadata:{}},...chat]);
+ if(url.pathname==='/api/chats/get'){
+  let raw=''; for await(const chunk of req) raw+=chunk;
+  const {file_name}=JSON.parse(raw||'{}');
+  return json([{chat_metadata:{}},...(savedChats.get(file_name ?? '测试') ?? [])]);
+ }
  if(url.pathname==='/test/count')return json({sends,rolls,deletes,edits});
  if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}
  if(url.pathname==='/script.js'){res.setHeader('Content-Type','text/javascript');return res.end(code);}

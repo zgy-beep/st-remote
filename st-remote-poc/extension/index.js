@@ -12,7 +12,8 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.13';
+const VERSION = '0.1.14';
+const SWITCH_PROTOCOL = 1;
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
     GENERATING: '电脑正在生成回复，完成后会自动恢复接单。',
@@ -34,7 +35,7 @@ const seen = new Set();
 const displayCache = new Map();
 const imageRatios = new Map();
 let mode = 'off', pinned = null, pinnedNames = null, busy = false, sending = false, retry = null;
-let recoveryRetry = null;
+let recoveryRetry = null, chatSwitch = null;
 let draftScope = '', restoredPending = null;
 const draftMemory = new Map();
 const DRAFT_KEEP_MS = 6 * 60 * 60_000;
@@ -54,6 +55,8 @@ let displayNeedsDepth = false;
 let announcedJob = '', noticeTimer = 0;
 
 const CODES = {
+    SWITCH_WORKER_CHANGED: '电脑出现草稿、编辑或生成等忙碌状态，已取消切聊',
+    SWITCH_TARGET_UNAVAILABLE: '只能切换到同一角色下已保存的聊天', SWITCH_DONE: '电脑已切到目标聊天',
     queued: '手机请求已入队', claimed: '电脑已认领', replied: '回复已保存',
     done: '电脑已保存回复和图', image_timeout: '已保存回复，但未观察到图片', IMAGE_SAVED: '柏宝绘图已写回', IMAGE_NOT_OBSERVED: '等待配图超时',
     blocked: '任务未执行', unknown: '结果未知，请在电脑检查后再决定是否重发',
@@ -198,7 +201,11 @@ const boundInfo = contextCard('原绑定聊天');
 const boundTitle = node('strong', '', '仍绑定在原聊天');
 const boundSection = node('div', 'nvui-remote-bound');
 boundSection.hidden = true;
-boundSection.append(boundTitle, boundInfo.list);
+const switchButton = btn('让电脑切到当前聊天', () => void startChatSwitch());
+const switchProgress = node('p','nvui-remote-switch-progress');
+switchProgress.setAttribute('role','status');
+switchProgress.hidden = switchButton.hidden = true;
+boundSection.append(boundTitle, boundInfo.list, switchButton);
 function showContext(info, names) {
     for (const key of ['card', 'chat']) {
         const el = info[key];
@@ -292,6 +299,7 @@ readerDetails.open = true;
 readerDetails.append(readerSummary, modeLabel, roleBar, pageInfo.list);
 panel.addNode('chat', readerDetails);
 panel.addNode('chat', boundSection);
+panel.addNode('chat', switchProgress);
 panel.addNode('chat', connected);
 panel.addNode('chat', notice);
 const newContent = btn('有新内容 ↓', jumpToNewContent);
@@ -396,6 +404,7 @@ function recoveryBlockedReason() {
     const last = observation?.jobs?.at(-1);
     if (['queued','claimed','replied'].includes(last?.state)) return '电脑正在处理上一任务，请等待完成';
     if (!observation?.ready) return '电脑暂时不能执行：请检查原生输入框、草稿、编辑状态、生成状态和模型连接';
+    if (chatSwitch) return '电脑正在处理切聊，请稍候';
     if (sending) return '正在提交，请稍候';
     return '';
 }
@@ -418,6 +427,9 @@ function recoveryTarget(action, index = latestSnapshot.length - 1) {
 
 function jobLabel(job) {
     if (!job) return '';
+    if (job.action === 'switch') {
+        return {queued:'切聊已排队',claimed:'电脑正在切聊',done:'电脑已切到目标聊天',blocked:'电脑没有执行切聊',unknown:'切聊结果未知，请在电脑核对'}[job.state] ?? job.state;
+    }
     if (job.action === 'delete') {
         return { queued:'删除请求已入队', claimed:'电脑正在删除回复', done:'电脑已删除回复', blocked:'删除任务未执行', unknown:'删除结果未知，请在电脑检查' }[job.state] ?? job.state;
     }
@@ -729,6 +741,12 @@ function update() {
     if (same) pinnedNames = names;
     const wrongChat = mode !== 'off' && !same && !!pinnedNames;
     if (boundSection.hidden === wrongChat) boundSection.hidden = !wrongChat;
+    switchButton.hidden = !(wrongChat && mode === 'phone' && target?.avatar === pinned?.avatar);
+    switchButton.disabled = !canRequestChatSwitch(target);
+    setText(switchButton, observation?.canSwitch ? '让电脑切到当前聊天' : '电脑接单并同步更新后可切聊');
+    switchButton.title = switchButton.disabled ? '等待电脑空闲；如仍不可用，请检查草稿、生成状态和版本。' : '';
+    switchProgress.hidden = !chatSwitch;
+    if (chatSwitch) setText(switchProgress,chatSwitch.status);
     if (wrongChat) {
         setText(boundTitle, mode === 'worker' ? '电脑接单仍绑定在原聊天' : '手机遥控仍绑定在原聊天');
         showContext(boundInfo, pinnedNames);
@@ -738,11 +756,11 @@ function update() {
         const selected = mode === role;
         const pressed = String(selected);
         if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
-        const locked = !!(busy || sending || retry || recoveryRetry);
+        const locked = !!(busy || sending || retry || recoveryRetry || chatSwitch);
         button.disabled = !selected && locked;
     }
     stopMode.hidden = mode === 'off';
-    stopMode.disabled = !!(busy || sending || retry || recoveryRetry);
+    stopMode.disabled = !!(busy || sending || retry || recoveryRetry || chatSwitch);
     const reported = observedServerVersion();
     setText(versionInfo, `前端 v${VERSION}（预览版） · 服务端 ${reported ? 'v' + reported : (observation ? '未报告版本' : '尚未连接')}` +
         (reported && reported !== VERSION ? ' · 版本不同，请同步更新。' : ''));
@@ -751,14 +769,19 @@ function update() {
     updateHistoryNav();
     const last = observation?.jobs?.at(-1);
     const active = ['queued','claimed','replied'].includes(last?.state);
-    const basis = !same ? '已切换聊天。请切回原聊天，或退出当前模式后再重新启用。' : mode === 'phone' ? phoneStatus(last, active) :
+    const mismatchHint = mode === 'phone' && target?.avatar === pinned?.avatar ?
+        (chatSwitch ? '切聊确认前暂不能发送或编辑。' : observation?.canSwitch ?
+            (observation.ready ? '可让电脑切到当前聊天；确认前仍绑定原聊天。' : deskHint(observation.workerBlocker) || '请等电脑空闲后再切聊。') :
+            '电脑仍停在原聊天；请确认接单并同步更新插件。') :
+        '已切换聊天。请切回原聊天，或退出当前模式后再重新启用。';
+    const basis = !same ? mismatchHint : mode === 'phone' ? phoneStatus(last, active) :
         (busy ? deskHint('BUSY') : deskHint(deskBlocker(pinned)) ||
             (observation?.ready && !latestError ? '电脑可接单，可以用手机发送消息。' : '正在确认电脑接单状态…'));
     setText(connected, mode === 'off' ? '在电脑选「电脑接单」；在手机打开同一个聊天，选「手机遥控」。' :
         basis +
         (latestError && latestError !== 'OFFLINE' ? ' · ' + (CODES[latestError] ?? latestError) : ''));
     const fresh = phoneSync === 'current' && !document.hidden && navigator.onLine !== false;
-    const disabled = !fresh || sending || !!recoveryRetry || !!restoredPending || !same || !hasRendered || (retry === null && (!observation?.ready || active));
+    const disabled = !fresh || sending || !!recoveryRetry || !!restoredPending || !!chatSwitch || !same || !hasRendered || (retry === null && (!observation?.ready || active));
     if (submit.disabled !== disabled) submit.disabled = disabled;
     setText(submit, retry ? '查询／重试原请求' : '发送到电脑');
     input.readOnly = !!(retry || restoredPending);
@@ -790,7 +813,7 @@ function onPanelClose() {
     if (logFrame) { cancelAnimationFrame(logFrame); logFrame = 0; }
 }
 function setRole(next) {
-    if (next === mode || busy || sending || retry || recoveryRetry) return;
+    if (next === mode || busy || sending || retry || recoveryRetry || chatSwitch) return;
     const c = ctx();
     const target = current(c);
     if (next !== 'off' && !target) {
@@ -829,8 +852,76 @@ function setRole(next) {
     update();
     if (next !== 'off') requestTick();
 }
+function canRequestChatSwitch(target) {
+    return mode === 'phone' && !!pinned && target?.avatar === pinned.avatar && target.chat !== pinned.chat &&
+        !chatSwitch && !sending && !retry && !recoveryRetry && !restoredPending && navigator.onLine !== false &&
+        observation?.canSwitch && observation?.ready && !!observation?.epoch;
+}
+async function startChatSwitch() {
+    const destination = current();
+    if (!canRequestChatSwitch(destination)) return;
+    const from = {...pinned};
+    const pending = {from,destination,epoch:observation.epoch,requestId:id(),at:Date.now(),known:false,
+        status:'请求电脑切换到「' + pageNames(ctx(),destination).chat + '」…'};
+    chatSwitch = pending;
+    abortPhoneTick();
+    update();
+    try {
+        const job = await request('enqueue',from,{action:'switch',destination,requestId:pending.requestId,epoch:pending.epoch});
+        if (chatSwitch !== pending) return;
+        pending.known = true;
+        pending.status = jobLabel(job);
+    } catch (error) {
+        if (chatSwitch !== pending) return;
+        const code = errorCode(error);
+        if (['WORKER_OFFLINE','WORKER_BUSY','WORKER_NOT_READY','VERSION_MISMATCH','SWITCH_TARGET_UNAVAILABLE','REQUEST_CONFLICT','QUEUE_RESET','TEST_QUEUE_LIMIT'].includes(code)) {
+            chatSwitch = null;
+            notify(code,'切聊没有提交，仍绑定原聊天','error');
+            update();
+            return;
+        }
+        pending.status = '切聊回执未确认，正在查原请求，不会重发。';
+    }
+    update();
+    requestTick();
+}
+async function checkChatSwitch() {
+    const pending = chatSwitch;
+    if (!pending || !panel.dialog.open || document.hidden || navigator.onLine === false) return;
+    try {
+        const {job} = await request('recovery-status',pending.from,{epoch:pending.epoch,requestId:pending.requestId});
+        if (chatSwitch !== pending) return;
+        if (job) {
+            pending.known = true;
+            pending.status = jobLabel(job);
+            if (job.state === 'done') {
+                chatSwitch = null;
+                if (sameChat(pending.destination,current())) {
+                    mode = 'off';
+                    setRole('phone');
+                    showNotice('电脑和手机已绑定到新的聊天。','success',false,notice);
+                } else notify('SWITCH_DONE','手机已离开目标；回到目标聊天后重新开启手机遥控','info',true);
+            } else if (job.state === 'blocked' || job.state === 'unknown') {
+                chatSwitch = null;
+                if (observation) observation = {...observation,ready:false};
+                notify(job.reason || 'VERIFY_LOCALLY',jobLabel(job),'error');
+            }
+        }
+    } catch (error) {
+        if (chatSwitch === pending && errorCode(error) === 'QUEUE_RESET') {
+            chatSwitch = null;
+            if (observation) observation = {...observation,ready:false};
+            notify('QUEUE_RESET','请在电脑核对当前聊天','error');
+        }
+    }
+    if (chatSwitch === pending && Date.now() - pending.at > (pending.known ? 130000 : 22000)) {
+        chatSwitch = null;
+        if (observation) observation = {...observation,ready:false};
+        notify('VERIFY_LOCALLY','切聊结果未知，请核对电脑；没有自动重发','error');
+    }
+}
 async function submitMessage() {
-    if (submit.disabled || mode !== 'phone') return;
+    if (submit.disabled || mode !== 'phone' || chatSwitch) return;
     if (!sameChat(pinned, current())) { update(); return; }
     if (!retry) {
         const text = input.value.trim();
@@ -887,7 +978,42 @@ function equalRows(a,b) {
         b[i]?.is_user === x.is_user && (b[i]?.swipe_id ?? 0) === (x.swipe_id ?? 0) &&
         JSON.stringify(b[i]?.extra?.bbiImage ?? null) === JSON.stringify(x.extra?.bbiImage ?? null));
 }
+async function runSwitch(target, job) {
+    const destination = job.destination;
+    let state = 'blocked', reason = 'LOCAL_CONTEXT_CHANGED';
+    busy = true;
+    update();
+    try {
+        if (!destination || destination.avatar !== target.avatar || destination.chat === target.chat ||
+            !deskReady(target) || typeof ctx().openCharacterChat !== 'function') throw Error('LOCAL_CONTEXT_CHANGED');
+        const before = await readChat(destination);
+        if (!before.length) throw Error('SWITCH_TARGET_UNAVAILABLE');
+        if (!deskReady(target)) throw Error('LOCAL_CONTEXT_CHANGED');
+        state = 'unknown'; reason = 'VERIFY_LOCALLY';
+        await ctx().openCharacterChat(destination.chat);
+        if (!sameChat(destination,current())) throw Error('VERIFY_LOCALLY');
+        const loaded = await readChat(destination);
+        if (!sameChat(destination,current()) || !loaded.length || !equalRows(loaded,ctx().chat)) throw Error('VERIFY_LOCALLY');
+        state = 'done'; reason = '';
+    } catch (e) { reason = errorCode(e); }
+    try {
+        for (let i=0;;i++) {
+            try { await request('finish',target,{tab,id:job.id,claim:job.claim,state,reason}); break; }
+            catch (e) {
+                if (i >= 2 || !['NETWORK_TIMEOUT','API_UNREACHABLE'].includes(errorCode(e))) throw e;
+                await wait(350 * (i+1));
+            }
+        }
+        if (state === 'done' && sameChat(destination,current())) {
+            pinned = destination;
+            pinnedNames = pageNames(ctx(),destination);
+            log('SWITCH_DONE',job.id.slice(0,8));
+        } else log(reason,job.id.slice(0,8));
+    } catch (e) { log(errorCode(e),job.id.slice(0,8)); }
+    finally { busy = false; }
+}
 async function runJob(target, job) {
+    if (job.action === 'switch') return runSwitch(target,job);
     const short = job.id.slice(0,8);
     let state = 'blocked';
     let failureReason = '';
@@ -1344,13 +1470,14 @@ function runHistoryFill() {
         historyFill = null;
     }
 }
-function showRows(rows, generation = displayGeneration(), options = {}) {
-    if (!options.fill && historyFillTimer) {
-        clearTimeout(historyFillTimer);
-        historyFillTimer = 0;
-        historyFill = null;
-    }
-    latestSnapshot = rows;
+// Snapshots are immutable here. Progressive history renders and display-only
+// updates reuse the prepared keys/depths and image paths without re-walking history.
+const preparedSnapshots = new WeakMap();
+const pathsByRow = new WeakMap();
+const EMPTY_ROW_PICTURES = {meta:false, paths:[]};
+function preparedSnapshot(rows) {
+    const cached = preparedSnapshots.get(rows);
+    if (cached) return cached;
     const counts = new Map();
     const depths = snapshotDepthMap(rows);
     const decorated = rows.map((m, index) => {
@@ -1360,6 +1487,31 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         counts.set(base, occurrence+1);
         return { row:m, messageId:index, key:`${base}:${occurrence}` };
     });
+    const prepared = {depths, decorated};
+    preparedSnapshots.set(rows, prepared);
+    return prepared;
+}
+function rowPictures(row, previous) {
+    const cached = pathsByRow.get(row);
+    if (cached) return cached;
+    if (!row.extra?.bbiImage) return EMPTY_ROW_PICTURES;
+    const swipe = row.swipe_id ?? 0;
+    // Only the selected swipe contributes to imagePaths. Keep exact comparisons
+    // (no hash collision), including raw prompt-tag text and fetched metadata.
+    const bucket = JSON.stringify(row.extra.bbiImage[String(swipe)] ?? null);
+    const record = previous?.raw === row.mes && previous.swipe === swipe && previous.bucket === bucket
+        ? previous : {meta:true, raw:row.mes, swipe, bucket, paths:imagePaths(row, location.origin)};
+    pathsByRow.set(row, record);
+    return record;
+}
+function showRows(rows, generation = displayGeneration(), options = {}) {
+    if (!options.fill && historyFillTimer) {
+        clearTimeout(historyFillTimer);
+        historyFillTimer = 0;
+        historyFill = null;
+    }
+    latestSnapshot = rows;
+    const {depths, decorated} = preparedSnapshot(rows);
     const initial = !hasRendered;
     const nearBottom = initial || (!historicalReader && (options.fill ? followingBottom : isNearBottom()));
     const anchor = !nearBottom ? captureAnchor() : null;
@@ -1368,9 +1520,10 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         let reply = null, picture = null;
         // Compare whole snapshots, including older floors outside the mounted window.
         for (const [index, item] of decorated.entries()) {
-            const paths = item.row.extra?.bbiImage ? imagePaths(item.row, location.origin) : [];
             const old = readerContent.get(item.key);
-            content.set(item.key, {index, paths});
+            const pictures = rowPictures(item.row, old?.pictures);
+            const {paths} = pictures;
+            content.set(item.key, {index, paths, pictures});
             if (!initial && !nearBottom && !old && !item.row.is_user && index >= readerContent.size) reply = {kind:'reply', key:item.key};
             if (!initial && !nearBottom && old) {
                 const path = paths.find(path => !old.paths.includes(path));
@@ -1431,11 +1584,10 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
             view.displayMode = display.mode;
             if (!initial && !options.fill && !user && (display.html || display.text)) viewOnce(`t:${entry.key}`,'TEXT_VISIBLE');
         }
-        const imageSignature = digest([m.mes, m.swipe_id ?? 0, m.extra?.bbiImage ?? null]);
-        const imageMeta = !!m.extra?.bbiImage;
-        if (view.imageSignature !== imageSignature) {
-            const paths = imagePaths(m, location.origin);
-            if (!initial && !options.fill && imageMeta && !paths.length) viewOnce(`x:${entry.key}`,'BBI_UNMATCHED');
+        const pictures = rowPictures(m, readerContent.get(entry.key)?.pictures);
+        if (view.pictureRecord !== pictures) {
+            const {paths} = pictures;
+            if (!initial && !options.fill && pictures.meta && !paths.length) viewOnce(`x:${entry.key}`,'BBI_UNMATCHED');
             const nextPaths = new Set(paths);
             for (const [path,pic] of view.pictures) {
                 if (!nextPaths.has(path)) { pic.dispose?.(); pic.remove(); view.pictures.delete(path); }
@@ -1451,7 +1603,7 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
                 if (pic !== cursor) view.section.insertBefore(pic,cursor);
                 cursor = pic.nextElementSibling;
             }
-            view.imageSignature = imageSignature;
+            view.pictureRecord = pictures;
         }
         next.set(entry.key, view);
     }
@@ -1494,7 +1646,31 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
 
 async function tick() {
     if (tickRunning || mode === 'off') return;
+    if (mode === 'phone' && chatSwitch) {
+        tickRunning = true;
+        try { await checkChatSwitch(); }
+        finally {
+            tickRunning = false;
+            update();
+            if (refreshRequested) { refreshRequested = false; setTimeout(() => void tick(),0); }
+        }
+        return;
+    }
     if (!sameChat(pinned, current())) {
+        const bound = pinned;
+        if (mode === 'phone' && current()?.avatar === bound?.avatar && panel.dialog.open && !document.hidden && navigator.onLine !== false) {
+            tickRunning = true;
+            const g = revision;
+            try {
+                const state = await request('observe',bound);
+                if (g === revision && !sameChat(bound,current()) && !chatSwitch) observation = state;
+            } catch {
+                if (g === revision && observation && !chatSwitch) observation = {...observation,ready:false};
+            } finally {
+                tickRunning = false;
+                if (refreshRequested) { refreshRequested = false; setTimeout(() => void tick(),0); }
+            }
+        }
         if (mode === 'phone') phoneSync = 'pending';
         once(`switch:${revision}`,'WAIT_CONTEXT');
         update();
@@ -1518,9 +1694,9 @@ async function tick() {
     try {
         if (mode === 'worker') {
             const blocker = deskBlocker(target);
-            const { job } = await request('worker', target, { tab, take:!blocker, blocker, recoveryProtocol: RECOVERY_PROTOCOL });
+            const { job } = await request('worker', target, { tab, take:!blocker, blocker, recoveryProtocol: RECOVERY_PROTOCOL, switchProtocol: SWITCH_PROTOCOL });
             if (job) await runJob(target, job);
-            if (g === revision) observation = await request('observe', target);
+            if (g === revision) observation = await request('observe', pinned ?? target);
         } else {
             const data = await request('observe', target, {}, controller.signal);
             if (g !== revision || controller.signal.aborted || mode !== 'phone' || !sameChat(target, current())) return;
