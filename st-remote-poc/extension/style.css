@@ -52,3 +52,18 @@ dialog.nvui-remote-detail::backdrop {background:rgba(0,0,0,.45);}
 .nvui-remote-modes > .nvui-remote-exit {margin-inline-start:auto;}
 .nvui-remote-modes > .nvui-remote-exit[hidden] {display:none;}
 .nvui-remote-version {margin-block:0 var(--nvui-space-2);overflow-wrap:anywhere;}
+
+.nvui-remote-context {
+    margin:0 0 var(--nvui-space-2);
+    padding:var(--nvui-space-2) var(--nvui-space-3);
+    border-radius:var(--nvui-radius-sm);
+    background:var(--nvui-block-bg);
+    font-size:var(--nvui-fs-sm);
+}
+.nvui-remote-context > div {display:grid;grid-template-columns:4em minmax(0,1fr);gap:var(--nvui-space-2);}
+.nvui-remote-context > div + div {margin-block-start:var(--nvui-space-1);}
+.nvui-remote-context dt {color:var(--nvui-text);}
+.nvui-remote-context dd {margin:0;max-block-size:3.4em;overflow:auto;overflow-wrap:anywhere;}
+.nvui-remote-bound {margin-block-end:var(--nvui-space-2);}
+.nvui-remote-bound > strong {display:block;margin-block-end:var(--nvui-space-1);}
+.nvui-remote-bound > .nvui-remote-context {border-inline-start:2px solid var(--nvui-accent);}

@@ -37,7 +37,11 @@ const generate=async(type)=>{
  await fetch('/test/roll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type})});
  await refreshRows();
 };
-window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png'}],characterId:0,chatId:'测试',chat:rows,onlineStatus:'okay',getCurrentChatId:()=> '测试',deleteMessage,generate,getRequestHeaders:()=>({'Content-Type':'application/json'})})};
+const localEvents = new EventTarget();
+const eventTypes = { CHAT_CHANGED:'chat_changed' };
+const eventSource = { on:(name,fn)=>localEvents.addEventListener(name,fn) };
+window.__mockChatChanged = () => localEvents.dispatchEvent(new Event(eventTypes.CHAT_CHANGED));
+window.SillyTavern={getContext:()=>({characters:[{avatar:'poc.png',name:'<测试角色卡>'}],characterId:0,chatId:'测试',chat:rows,onlineStatus:'okay',eventTypes,eventSource,getCurrentChatId:()=> '测试',deleteMessage,generate,getRequestHeaders:()=>({'Content-Type':'application/json'})})};
 window.__mockRefresh=refreshRows;
 renderNativeChat();
 await import('/ext/index.js');

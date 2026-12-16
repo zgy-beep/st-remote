@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../..');
+const version = JSON.parse(fs.readFileSync(path.join(repo,'manifest.json'),'utf8')).version;
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'T:/Github/SillyTavern/Plugins/ui-kit/node_modules/playwright-core');
 const chromePath = process.env.CHROMIUM_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -71,6 +72,13 @@ try {
         watchErrors(pc, errors);
         await openPanel(pc, base, 'pc');
         await openPanel(phone, base, 'phone');
+        for (const page of [pc,phone]) {
+            const context = page.locator('dl[aria-label="当前页面"]');
+            assert.equal(await context.locator('[data-field="card"]').innerText(),'<测试角色卡>');
+            assert.equal(await context.locator('[data-field="card"]').locator('*').count(),0, 'name must be plain text');
+            assert.equal(await context.locator('[data-field="chat"]').innerText(),'测试');
+            assert.equal(await page.locator('.nvui-remote-bound').isHidden(),true);
+        }
         const nativeDraft = pc.locator('#send_textarea');
         const phoneSend = phone.locator('.nvui-remote-compose button');
         for (const [scenario, assertText] of [
@@ -127,12 +135,43 @@ try {
         await phone.evaluate(() => {
             const original = window.SillyTavern.getContext;
             window.__originalContext = original;
-            window.SillyTavern.getContext = () => ({ ...original(), chatId: '另一个聊天', getCurrentChatId: () => '另一个聊天' });
+            window.SillyTavern.getContext = () => ({ ...original(), chatId: '第二条聊天', getCurrentChatId: () => '第二条聊天' });
+            // The native chat may change before the next scheduled draw; the submit handler must still refuse.
+            document.querySelector('.nvui-remote-compose button').click();
+            window.__mockChatChanged();
         });
-        await phone.waitForFunction(() => document.querySelector('.nvui-remote-state')?.textContent.includes('等待打开原测试聊天'), null, { timeout: 6000 });
-        assert.equal(await phone.locator('.nvui-remote-stream').isHidden(), true);
-        await phone.evaluate(() => { window.SillyTavern.getContext = window.__originalContext; });
-        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.hidden, null, { timeout: 6000 });
+        const currentChat = phone.locator('dl[aria-label="当前页面"] [data-field="chat"]');
+        const currentCard = phone.locator('dl[aria-label="当前页面"] [data-field="card"]');
+        const boundChat = phone.locator('dl[aria-label="原绑定聊天"] [data-field="chat"]');
+        const boundCard = phone.locator('dl[aria-label="原绑定聊天"] [data-field="card"]');
+        assert.equal(await currentChat.innerText(),'第二条聊天');
+        assert.equal(await currentCard.innerText(),'<测试角色卡>');
+        assert.equal(await boundChat.innerText(),'测试');
+        assert.equal(await boundCard.innerText(),'<测试角色卡>');
+        assert.equal(await phone.locator('.nvui-remote-stream').isHidden(),true);
+        assert.equal(await phoneSend.isDisabled(),true);
+        assert.equal((await (await fetch(base+'/test/count')).json()).sends,3);
+        await phone.evaluate(() => {
+            const original = window.__originalContext;
+            window.SillyTavern.getContext = () => ({...original(), characters:[{avatar:'different.png',name:'另一张卡'}]});
+            window.__mockChatChanged();
+        });
+        assert.equal(await currentChat.innerText(),'测试', 'same chat title is not the same character');
+        assert.equal(await currentCard.innerText(),'另一张卡');
+        assert.equal(await boundCard.innerText(),'<测试角色卡>');
+        assert.equal(await phoneSend.isDisabled(),true);
+        await phone.evaluate(() => {
+            const original = window.__originalContext;
+            window.SillyTavern.getContext = () => ({...original(), groupId:'g', groups:[{id:'g',name:'对照群聊'}]});
+            window.__mockChatChanged();
+        });
+        assert.equal(await currentChat.innerText(),'对照群聊');
+        assert.equal(await currentCard.innerText(),'群聊，不使用单人角色卡');
+        assert.equal(await boundChat.innerText(),'测试');
+        await phone.evaluate(() => { window.SillyTavern.getContext = window.__originalContext; window.__mockChatChanged(); });
+        await phone.waitForFunction(() => !document.querySelector('.nvui-remote-stream')?.hidden &&
+            !document.querySelector('.nvui-remote-compose button')?.disabled, null, { timeout: 6000 });
+        assert.equal(await phone.locator('.nvui-remote-bound').isHidden(),true);
         assert.equal(await input.inputValue(), '切聊天时保留');
 
         await phoneCtx.setOffline(true);
@@ -275,9 +314,9 @@ try {
         }
 
         await phone.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).click();
-        assert.match(await phone.locator('.nvui-remote-version').innerText(), /前端 v0\.1\.10.*服务端 v0\.1\.10/);
+        assert.ok((await phone.locator('.nvui-remote-version').innerText()).includes(`前端 v${version}（预览版） · 服务端 v${version}`));
         const diagnostics = await phone.locator('.nvui-remote-logs').innerText();
-        for (const forbidden of ['连续测试', '离线期间消息', '草稿保留', 'sample.png']) assert.ok(!diagnostics.includes(forbidden));
+        for (const forbidden of ['连续测试', '离线期间消息', '草稿保留', 'sample.png', '<测试角色卡>', '第二条聊天', '另一张卡', '对照群聊']) assert.ok(!diagnostics.includes(forbidden));
         assert.deepEqual(errors, []);
         await phoneCtx.close();
         await pcCtx.close();
@@ -451,7 +490,7 @@ try {
         await phoneCtx.close();
         await pcCtx.close();
     }
-    console.log(JSON.stringify({ ok: true, covered: ['mode-selection-and-blocker-reasons', '3-round-send-once', 'foreground-freshness-and-lost-send-receipt', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
+    console.log(JSON.stringify({ ok: true, covered: ['mode-selection-and-blocker-reasons', '3-round-send-once', 'foreground-freshness-and-lost-send-receipt', 'draft', 'chat-context-and-binding', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
 } finally {
     await browser.close();
     for (const child of hosts) child.kill();

@@ -12,7 +12,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.10';
+const VERSION = '0.1.11';
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
     GENERATING: '电脑正在生成回复，完成后会自动恢复接单。',
@@ -33,7 +33,7 @@ const localLog = [];
 const seen = new Set();
 const displayCache = new Map();
 const imageRatios = new Map();
-let mode = 'off', pinned = null, busy = false, sending = false, retry = null;
+let mode = 'off', pinned = null, pinnedNames = null, busy = false, sending = false, retry = null;
 let recoveryRetry = null, confirmDelete = null, confirmDeleteTimer = 0;
 let observation = null, latestError = '', revision = 0, tickRunning = false;
 let refreshRequested = false, tickController = null;
@@ -96,12 +96,24 @@ const once = (key, code, job, meta) => {
     if (!seen.has(key)) { seen.add(key); log(code, job, meta); }
 };
 const viewOnce = (key, code) => once(`view:${revision}:${key}`, code, '', { scope:'phone_view' });
-function current() {
-    const c = ctx();
+function current(c = ctx()) {
     if (c.groupId || c.characterId == null) return null;
     const avatar = c.characters?.[c.characterId]?.avatar;
     const chat = c.getCurrentChatId?.() ?? c.chatId;
     return typeof avatar === 'string' && !!avatar && typeof chat === 'string' && chat.trim() ? { avatar, chat } : null;
+}
+function pageNames(c, target) {
+    const nonempty = value => typeof value === 'string' ? value.trim() : '';
+    if (c.groupId) {
+        const group = c.groups?.find(group => String(group.id) === String(c.groupId));
+        return { card: '群聊，不使用单人角色卡', chat: nonempty(group?.name) || '未命名群聊' };
+    }
+    const card = c.characterId == null ? null : c.characters?.[c.characterId];
+    return {
+        card: nonempty(card?.name) || nonempty(card?.data?.name) ||
+            nonempty(card?.avatar).replace(/\.(png|webp|jpe?g)$/i, '') || '未选择角色卡',
+        chat: target?.chat || '未打开单人聊天',
+    };
 }
 function node(tag, cls = '', content = '') {
     const el = document.createElement(tag);
@@ -151,6 +163,7 @@ const panel = Kit.createPanel({
 });
 const launcher = btn('st-remote · 跨设备遥控', () => {
     panel.open();
+    update();
     setTimeout(() => { scheduleLogRender(); if (mode === 'phone') resumePhone(); }, 0);
 });
 launcher.id = 'st-remote-poc-open';
@@ -163,6 +176,32 @@ notice.hidden = true;
 notice.setAttribute('role', 'alert');
 notice.setAttribute('aria-live', 'polite');
 const modeLabel = node('p', 'nvui-remote-mode-label', '本页模式：未启用');
+function contextCard(label) {
+    const list = node('dl', 'nvui-remote-context');
+    list.setAttribute('aria-label', label);
+    const addField = (title, key) => {
+        const row = node('div');
+        const value = node('dd');
+        value.dataset.field = key;
+        row.append(node('dt', '', title), value);
+        list.append(row);
+        return value;
+    };
+    return { list, card: addField('角色卡', 'card'), chat: addField('聊天', 'chat') };
+}
+const pageInfo = contextCard('当前页面');
+const boundInfo = contextCard('原绑定聊天');
+const boundTitle = node('strong', '', '仍绑定在原聊天');
+const boundSection = node('div', 'nvui-remote-bound');
+boundSection.hidden = true;
+boundSection.append(boundTitle, boundInfo.list);
+function showContext(info, names) {
+    for (const key of ['card', 'chat']) {
+        const el = info[key];
+        setText(el, names[key]);
+        if (el.title !== names[key]) el.title = names[key];
+    }
+}
 const roleBar = node('div', 'nvui-remote-actions nvui-remote-modes');
 roleBar.setAttribute('role', 'group');
 roleBar.setAttribute('aria-label', '选择本页模式');
@@ -222,6 +261,8 @@ detail.append(detailHeader, detailNotice, detailView, detailActions, detailEdito
 document.body.append(detail);
 panel.addNode('chat', modeLabel);
 panel.addNode('chat', roleBar);
+panel.addNode('chat', pageInfo.list);
+panel.addNode('chat', boundSection);
 panel.addNode('chat', connected);
 panel.addNode('chat', notice);
 panel.addNode('chat', stream);
@@ -542,7 +583,18 @@ function observedServerVersion() {
     return typeof version === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) ? version : null;
 }
 function update() {
-    const same = sameChat(pinned, current());
+    const c = ctx();
+    const target = current(c);
+    const same = sameChat(pinned, target);
+    const names = pageNames(c, target);
+    showContext(pageInfo, names);
+    if (same) pinnedNames = names;
+    const wrongChat = mode !== 'off' && !same && !!pinnedNames;
+    if (boundSection.hidden === wrongChat) boundSection.hidden = !wrongChat;
+    if (wrongChat) {
+        setText(boundTitle, mode === 'worker' ? '电脑接单仍绑定在原聊天' : '手机遥控仍绑定在原聊天');
+        showContext(boundInfo, pinnedNames);
+    }
     setText(modeLabel, '本页模式：' + ({off:'未启用', worker:'电脑接单', phone:'手机遥控'}[mode]));
     for (const [button, role] of [[computerMode, 'worker'], [phoneMode, 'phone']]) {
         const selected = mode === role;
@@ -560,7 +612,7 @@ function update() {
     stream.hidden = mode !== 'phone' || !same;
     const last = observation?.jobs?.at(-1);
     const active = ['queued','claimed','replied'].includes(last?.state);
-    const basis = !same ? '等待打开原测试聊天' : mode === 'phone' ? phoneStatus(last, active) :
+    const basis = !same ? '已切换聊天。请切回原聊天，或退出当前模式后再重新启用。' : mode === 'phone' ? phoneStatus(last, active) :
         (busy ? deskHint('BUSY') : deskHint(deskBlocker(pinned)) ||
             (observation?.ready && !latestError ? '电脑可接单，可以用手机发送消息。' : '正在确认电脑接单状态…'));
     setText(connected, mode === 'off' ? '在电脑选「电脑接单」；在手机打开同一个聊天，选「手机遥控」。' :
@@ -604,12 +656,18 @@ function onPanelClose() {
 }
 function setRole(next) {
     if (next === mode || busy || sending || retry || recoveryRetry) return;
-    const target = current();
-    if (next !== 'off' && !target) { log('WAIT_CONTEXT'); connected.textContent = '请先打开一个已保存的单人测试聊天。'; return; }
+    const c = ctx();
+    const target = current(c);
+    if (next !== 'off' && !target) {
+        log('WAIT_CONTEXT');
+        connected.textContent = c.groupId ? '群聊不支持遥控，请先打开一个已保存的单人聊天。' : '请先打开一个已保存的单人聊天。';
+        return;
+    }
     if (mode === 'worker' && pinned) void request('worker', pinned, { tab, off:true }).catch(() => {});
     abortPhoneTick();
     revision++;
     pinned = next === 'off' ? null : target;
+    pinnedNames = pinned ? pageNames(c, target) : null;
     mode = next;
     closeFloorDetail();
     observation = null; latestError = ''; phoneSync = 'pending'; announcedJob = '';
@@ -629,6 +687,7 @@ function setRole(next) {
 }
 async function submitMessage() {
     if (submit.disabled || mode !== 'phone') return;
+    if (!sameChat(pinned, current())) { update(); return; }
     if (!retry) {
         const text = input.value.trim();
         if (!text || /^[\t ]*\//m.test(text)) { log('INVALID_MESSAGE'); notify('INVALID_MESSAGE', '请输入非空纯文本，且不要以斜杠命令开头', 'error'); return; }
@@ -1238,6 +1297,14 @@ function resumePhone() {
     requestTick();
 }
 update();
+const { eventSource, eventTypes } = ctx();
+if (eventTypes?.CHAT_CHANGED) eventSource?.on?.(eventTypes.CHAT_CHANGED, () => {
+    if (mode === 'phone' && !sameChat(pinned, current())) {
+        abortPhoneTick();
+        phoneSync = 'pending';
+    }
+    if (panel.dialog.open) update();
+});
 setInterval(() => void tick(), 2200);
 document.addEventListener('visibilitychange', () => {
     if (mode !== 'phone') return;
