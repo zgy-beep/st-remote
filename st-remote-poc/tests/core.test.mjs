@@ -104,6 +104,11 @@ test('observe shares only safe same-chat readiness reasons and the server versio
         assert.equal(d.ready,false);
     }
     assert.match(call('observe').data.serverVersion,/^\d+\.\d+\.\d+$/);
+    const scope = call('observe').data.draftScope;
+    assert.match(scope,/^[a-f0-9]{64}$/);
+    assert.equal(scope,call('observe').data.draftScope);
+    assert.notEqual(scope,call('observe',{},'other').data.draftScope);
+    assert.notEqual(scope,call('observe',{target:{avatar:'角色.png',chat:'another'}}).data.draftScope);
     assert.equal(call('observe',{},'other').data.workerBlocker,'');
     assert.equal(call('observe',{target:{avatar:'角色.png',chat:'other'}}).data.workerBlocker,'');
     call('worker',{tab,take:false,blocker:'untrusted draft text'});

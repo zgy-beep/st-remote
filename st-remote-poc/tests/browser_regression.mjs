@@ -80,7 +80,7 @@ try {
             assert.equal(await page.locator('.nvui-remote-bound').isHidden(),true);
         }
         const nativeDraft = pc.locator('#send_textarea');
-        const phoneSend = phone.locator('.nvui-remote-compose button');
+        const phoneSend = phone.locator('.nvui-remote-compose button.is-primary');
         for (const [scenario, assertText] of [
             ['draft','电脑输入框有草稿'],
             ['model','电脑的模型未连接'],
@@ -178,7 +178,7 @@ try {
 
         await phoneCtx.setOffline(true);
         await phone.waitForFunction(() => document.querySelector('.nvui-remote-state')?.textContent.includes('离线'), null, { timeout: 6000 });
-        assert.equal(await phone.locator('.nvui-remote-compose button').isDisabled(), true);
+        assert.equal(await phone.locator('.nvui-remote-compose button.is-primary').isDisabled(), true);
         const externalSend = await fetch(`${base}/test/send`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ value: '离线期间消息', mode: 'pc' }),
@@ -393,7 +393,7 @@ try {
         assert.ok(afterLate.loaded < afterLate.totalImages, JSON.stringify(afterLate));
 
         await fetch(`${base}/__control/append-reply`, { method: 'POST', body: JSON.stringify({ n: 2 }), headers: { 'Content-Type': 'application/json' } });
-        await page.waitForFunction(() => document.body.innerText.includes('性能追加回复 2'), null, { timeout: 12000 });
+        await page.getByRole('button',{name:'有新回复 ↓',exact:true}).waitFor({timeout:12000});
         const afterAppendAway = await page.evaluate(() => {
             const stream = document.querySelector('.nvui-remote-stream');
             const row = window.__scrollRow;
@@ -407,6 +407,7 @@ try {
         assert.equal(afterAppendAway.connected, true);
         assert.ok(afterAppendAway.distanceBottom > 80);
         await page.getByRole('button',{name:'有新回复 ↓',exact:true}).click();
+        await page.getByText('性能追加回复 2',{exact:false}).first().waitFor({timeout:6000});
 
         await page.evaluate(() => { const stream = document.querySelector('.nvui-remote-stream'); stream.scrollTop = stream.scrollHeight; });
         await page.waitForTimeout(100);
@@ -447,7 +448,7 @@ try {
         });
         await openPanel(pc, base, 'pc');
         await openPanel(phone, base, 'phone');
-        const submit = phone.locator('.nvui-remote-compose button');
+        const submit = phone.locator('.nvui-remote-compose button.is-primary');
         const state = phone.locator('.nvui-remote-state');
         const input = phone.getByRole('textbox', {name:'发给电脑酒馆'});
         await phone.waitForFunction(() => !document.querySelector('.nvui-remote-compose button').disabled);

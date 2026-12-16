@@ -14,3 +14,7 @@
 @media (max-width:600px) {
     .nvui-remote-chatpane > .nvui-remote-compose .nvui-input {resize:none;}
 }
+
+.nvui-remote-history-nav {flex-shrink:0;margin-block-end:var(--nvui-space-2);}
+.nvui-remote-history-range {font-size:var(--nvui-fs-sm);overflow-wrap:anywhere;}
+.nvui-remote-history-nav .nvui-btn[hidden],.nvui-remote-compose .nvui-btn[hidden] {display:none;}

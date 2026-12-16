@@ -12,7 +12,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.12';
+const VERSION = '0.1.13';
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
     GENERATING: '电脑正在生成回复，完成后会自动恢复接单。',
@@ -35,6 +35,9 @@ const displayCache = new Map();
 const imageRatios = new Map();
 let mode = 'off', pinned = null, pinnedNames = null, busy = false, sending = false, retry = null;
 let recoveryRetry = null;
+let draftScope = '', restoredPending = null;
+const draftMemory = new Map();
+const DRAFT_KEEP_MS = 6 * 60 * 60_000;
 let observation = null, latestError = '', revision = 0, tickRunning = false;
 let refreshRequested = false, tickController = null;
 let phoneSync = 'pending';
@@ -222,6 +225,23 @@ input.rows = 3;
 const submit = btn('发送到电脑', () => void submitMessage(), true);
 const composer = node('div', 'nvui-remote-actions nvui-remote-compose');
 composer.append(input, submit);
+input.addEventListener('input', () => { if (!retry && !restoredPending) rememberDraft(input.value); });
+const clearPending = btn('已核对电脑，解除发送限制', () => {
+    if (!restoredPending || !sameChat(pinned, current())) return;
+    restoredPending = null;
+    input.value = '';
+    rememberDraft('');
+    update();
+});
+clearPending.hidden = true;
+const restorePendingDraft = btn('确认电脑没收到，恢复草稿', () => {
+    if (!restoredPending || !sameChat(pinned,current()) || !input.value) return;
+    restoredPending = null;
+    rememberDraft(input.value);
+    update();
+});
+restorePendingDraft.hidden = true;
+composer.append(restorePendingDraft, clearPending);
 const recoveryBar = node('div', 'nvui-remote-actions nvui-remote-recovery');
 const recoveryQuery = btn('查询／重试原楼层操作', () => void queryRecovery());
 recoveryBar.append(recoveryQuery);
@@ -277,6 +297,14 @@ panel.addNode('chat', notice);
 const newContent = btn('有新内容 ↓', jumpToNewContent);
 newContent.classList.add('nvui-remote-new-content');
 newContent.hidden = true;
+const historyBar = node('div', 'nvui-remote-actions nvui-remote-history-nav');
+const earlier = btn('更早的楼层', () => browseHistory(-1));
+const later = btn('较新的楼层', () => browseHistory(1));
+const latest = btn('回到最新', () => browseHistory(0));
+const historyRange = node('span', 'nvui-remote-history-range');
+historyBar.hidden = true;
+historyBar.append(earlier, later, latest, historyRange);
+panel.addNode('chat', historyBar);
 panel.addNode('chat', stream);
 panel.addNode('chat', newContent);
 panel.addNode('chat', recoveryBar);
@@ -362,7 +390,7 @@ function recoveryBlockedReason() {
     if (navigator.onLine === false) return '手机当前离线，等待联网后再操作';
     if (phoneSync !== 'current' || document.hidden) return '正在确认电脑状态，请稍候';
     if (observation?.recoveryProtocol !== RECOVERY_PROTOCOL) return '请同时升级服务端插件和前端扩展';
-    if (retry) return '请先处理上一条发送请求';
+    if (retry || restoredPending) return '请先核对上一条发送请求';
     if (recoveryRetry) return '上一操作结果未知，请先点击对应的“查询／重试”按钮';
     if (!observation?.online) return '电脑接单页尚未在线';
     const last = observation?.jobs?.at(-1);
@@ -618,12 +646,71 @@ function phoneStatus(last, active) {
     if (phoneSync === 'stale') return '同步失败 · 保留上次画面';
     if (phoneSync !== 'current') return '正在同步回复和电脑状态…';
     if (sending) return '正在确认请求…';
+    if (restoredPending) return '上次发送结果尚未确认。请先核对电脑聊天，不会自动重发。';
     if (retry || recoveryRetry) return '上一次请求尚未确认，请查询原请求';
     if (active) return jobLabel(last);
     const ready = observation?.ready ? '电脑可接单，可以发送消息。' : observation?.online ?
         (deskHint(observation.workerBlocker) || '电脑在线但没有报告具体原因，请看电脑端面板，并确认两端与服务端版本一致。') :
         '等待电脑接单：请在电脑打开同一个聊天，选择「电脑接单」。';
     return last ? `${ready} · ${jobLabel(last)}` : ready;
+}
+const validScope = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const draftKey = scope => 'st-remote:tab-draft:' + scope;
+function storeDraft(record) {
+    if (!draftScope) return;
+    if (record) {
+        draftMemory.delete(draftScope);
+        draftMemory.set(draftScope, { ...record, at:Date.now() });
+        if (draftMemory.size > 24) draftMemory.delete(draftMemory.keys().next().value);
+    } else draftMemory.delete(draftScope);
+    try {
+        const key = draftKey(draftScope);
+        if (record) sessionStorage.setItem(key, JSON.stringify(draftMemory.get(draftScope)));
+        else sessionStorage.removeItem(key);
+    } catch {} // 浏览器禁用会话存储时仍可在当前页面正常使用。
+}
+function rememberDraft(text) {
+    storeDraft(text ? { text:text.slice(0,4000) } : null);
+}
+function trackPending(payload) {
+    storeDraft({ text:payload.text.slice(0,4000), pending:{ id:payload.requestId, epoch:payload.epoch } });
+}
+function bindDraftScope(scope) {
+    if (scope === draftScope || !validScope(scope)) return;
+    if (draftScope) {
+        input.value = '';
+        retry = null;
+        recoveryRetry = null;
+        closeFloorDetail();
+        closePictureViewer();
+        for (const view of visibleRows.values()) disposeView(view);
+        visibleRows.clear();
+        stream.replaceChildren();
+        latestSnapshot = []; snapshotVersion = null; hasRendered = false; currentGeneration = '';
+        readerContent.clear(); pendingContent = null; historicalReader = false; historyPageEnd = 0;
+        displayCache.clear(); imageRatios.clear(); seen.clear();
+    }
+    restoredPending = null;
+    draftScope = scope;
+    let record = draftMemory.get(scope);
+    try {
+        record ??= JSON.parse(sessionStorage.getItem(draftKey(scope)) ?? 'null');
+        const keys = Object.keys(sessionStorage).filter(k => k.startsWith('st-remote:tab-draft:'))
+            .map(key => ({key, at:JSON.parse(sessionStorage.getItem(key) ?? 'null')?.at ?? 0}))
+            .sort((a,b) => b.at - a.at);
+        for (const [i,item] of keys.entries()) {
+            if (i >= 24 || Date.now() - item.at > DRAFT_KEEP_MS) sessionStorage.removeItem(item.key);
+        }
+    } catch {}
+    if (record && Date.now() - record.at <= DRAFT_KEEP_MS) {
+        if (typeof record.pending?.epoch === 'string' && /^[a-f0-9]{32}$/.test(record.pending?.id ?? '')) {
+            restoredPending = record.pending;
+            input.value = typeof record.text === 'string' ? record.text.slice(0,4000) : '';
+            return;
+        }
+        if (!input.value && typeof record.text === 'string') input.value = record.text.slice(0,4000);
+    }
+    if (input.value) rememberDraft(input.value);
 }
 function observedServerVersion() {
     const version = observation?.serverVersion;
@@ -661,6 +748,7 @@ function update() {
         (reported && reported !== VERSION ? ' · 版本不同，请同步更新。' : ''));
     composer.hidden = mode !== 'phone';
     stream.hidden = mode !== 'phone' || !same;
+    updateHistoryNav();
     const last = observation?.jobs?.at(-1);
     const active = ['queued','claimed','replied'].includes(last?.state);
     const basis = !same ? '已切换聊天。请切回原聊天，或退出当前模式后再重新启用。' : mode === 'phone' ? phoneStatus(last, active) :
@@ -670,10 +758,12 @@ function update() {
         basis +
         (latestError && latestError !== 'OFFLINE' ? ' · ' + (CODES[latestError] ?? latestError) : ''));
     const fresh = phoneSync === 'current' && !document.hidden && navigator.onLine !== false;
-    const disabled = !fresh || sending || !!recoveryRetry || !same || !hasRendered || (retry === null && (!observation?.ready || active));
+    const disabled = !fresh || sending || !!recoveryRetry || !!restoredPending || !same || !hasRendered || (retry === null && (!observation?.ready || active));
     if (submit.disabled !== disabled) submit.disabled = disabled;
     setText(submit, retry ? '查询／重试原请求' : '发送到电脑');
-    if (input.readOnly !== !!retry) input.readOnly = !!retry;
+    input.readOnly = !!(retry || restoredPending);
+    clearPending.hidden = !restoredPending || !same;
+    restorePendingDraft.hidden = clearPending.hidden || !input.value;
     recoveryBar.hidden = mode !== 'phone' || !same || !recoveryRetry;
     const reason = recoveryBlockedReason();
     for (const button of [recoveryQuery, detailQuery]) {
@@ -715,10 +805,14 @@ function setRole(next) {
     pinned = next === 'off' ? null : target;
     pinnedNames = pinned ? pageNames(c, target) : null;
     mode = next;
+    input.value = '';
+    draftScope = '';
+    restoredPending = null;
     readerDetails.open = next !== 'phone' || !matchMedia('(max-width: 600px)').matches;
     readerContent = new Map();
     pendingContent = null;
     historicalReader = false;
+    historyPageEnd = 0;
     closeFloorDetail();
     observation = null; latestError = ''; phoneSync = 'pending'; announcedJob = '';
     recoveryRetry = null;
@@ -745,25 +839,34 @@ async function submitMessage() {
         retry = { text, requestId: id(), epoch:observation.epoch, startedAt: Date.now() };
     }
     const payload = retry;
+    trackPending(payload);
     abortPhoneTick();
     sending = true; update();
     try {
         if (Date.now() - payload.startedAt >= SEND_RETRY_MS) {
             retry = null;
-            notify('VERIFY_LOCALLY', '原请求已超过补发时限，草稿仍在；请先检查电脑聊天', 'error');
+            restoredPending = {id:payload.requestId, epoch:payload.epoch};
+            notify('VERIFY_LOCALLY', '已超过原请求的补发时限，请先检查电脑聊天', 'error');
             return;
         }
         const { startedAt, ...body } = payload;
         const job = await request('enqueue', pinned, body);
         observation = { ...observation, online:true, ready:false, jobs:[...(observation?.jobs ?? []).filter(j => j.id !== job.id), job] };
         retry = null; latestError = '';
-        if (job.state !== 'blocked' && job.state !== 'unknown') input.value = '';
+        if (job.state === 'unknown') restoredPending = {id:payload.requestId, epoch:payload.epoch};
+        else if (job.state === 'blocked') rememberDraft(input.value);
+        else { input.value = ''; rememberDraft(''); }
         announcedJob = '';
         announceJob(job);
     } catch (e) {
         latestError = errorCode(e);
-        if (['WORKER_OFFLINE','WORKER_BUSY','WORKER_NOT_READY','QUEUE_RESET','INVALID_MESSAGE','TEST_QUEUE_LIMIT','REQUEST_CONFLICT'].includes(latestError)) retry = null;
-        else log('REQUEST_RETRY', payload.requestId.slice(0,8));
+        if (latestError === 'QUEUE_RESET') {
+            retry = null;
+            restoredPending = {id:payload.requestId, epoch:payload.epoch};
+        } else if (['WORKER_OFFLINE','WORKER_BUSY','WORKER_NOT_READY','INVALID_MESSAGE','TEST_QUEUE_LIMIT','REQUEST_CONFLICT'].includes(latestError)) {
+            retry = null;
+            rememberDraft(input.value);
+        } else log('REQUEST_RETRY', payload.requestId.slice(0,8));
         log(latestError, payload.requestId.slice(0,8), { http:e.http });
         notify(latestError, '请求未确认；如结果未知，请先到电脑检查', 'error');
     } finally { sending = false; update(); requestTick(); }
@@ -915,7 +1018,36 @@ async function runJob(target, job) {
     finally { clearInterval(lease); busy = false; }
 }
 
-let readerContent = new Map(), pendingContent = null, historicalReader = false;
+let readerContent = new Map(), pendingContent = null, historicalReader = false, historyPageEnd = 0;
+function updateHistoryNav() {
+    const pages = [...visibleRows.values()];
+    const first = pages[0]?.messageId ?? 0;
+    const end = (pages.at(-1)?.messageId ?? -1) + 1;
+    historyBar.hidden = stream.hidden || latestSnapshot.length <= MAX_ROWS || !end;
+    earlier.disabled = first === 0;
+    later.hidden = latest.hidden = !historicalReader;
+    setText(historyRange, end ? `第 ${first+1}–${end} 楼 / 共 ${latestSnapshot.length} 楼` : '');
+}
+function browseHistory(direction) {
+    if (!hasRendered || mode !== 'phone' || !sameChat(pinned,current())) return;
+    const first = visibleRows.values().next().value?.messageId ?? 0;
+    const newest = Math.max(0, latestSnapshot.length - MAX_ROWS);
+    const index = direction < 0 ? Math.max(0, first - MAX_ROWS) :
+        direction > 0 ? Math.min(newest, historyPageEnd || first + MAX_ROWS) : newest;
+    if (direction < 0 && first === 0) return;
+    clearTimeout(historyFillTimer);
+    historyFillTimer = 0;
+    historyFill = null;
+    historicalReader = index < newest;
+    historyPageEnd = historicalReader ? (direction < 0 ? first : index + MAX_ROWS) : 0;
+    pendingContent = null;
+    newContent.hidden = true;
+    showRows(latestSnapshot, currentGeneration, {start:index, end:historyPageEnd || index + MAX_ROWS, jump:true});
+    stream.scrollTop = direction < 0 || !historicalReader ? stream.scrollHeight : 0;
+    followingBottom = !historicalReader;
+    scrollAnchor = captureAnchor();
+    updateHistoryNav();
+}
 function jumpToNewContent() {
     if (!pendingContent || mode !== 'phone' || !sameChat(pinned, current())) return;
     const item = pendingContent;
@@ -924,6 +1056,7 @@ function jumpToNewContent() {
     if (item.kind === 'reply' || item.kind === 'latest') {
         if (historicalReader || item.kind === 'latest') {
             historicalReader = false;
+            historyPageEnd = 0;
             showRows(latestSnapshot, currentGeneration, {jump:true});
         }
         stream.scrollTop = stream.scrollHeight;
@@ -935,6 +1068,7 @@ function jumpToNewContent() {
             view = visibleRows.get(item.key);
             if (item.index + MAX_ROWS < latestSnapshot.length) {
                 historicalReader = true;
+                historyPageEnd = item.index + MAX_ROWS;
                 pendingContent = {kind:'latest', key:[...readerContent.keys()].at(-1)};
                 setText(newContent, '回到最新 ↓');
                 newContent.hidden = false;
@@ -1262,7 +1396,12 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         const preserved = oldFirst ? decorated.findIndex((item) => item.key === oldFirst) : -1;
         if (preserved >= 0) start = Math.min(defaultStart, preserved);
     }
-    const end = Math.min(rows.length, options.end ?? (historicalReader ? start + MAX_ROWS : rows.length));
+    // 留在旧区间时不因新消息越挂越多；点提示或「回到最新」再跳转。
+    if (!nearBottom && !options.fill && !options.jump && start < defaultStart && !historicalReader) {
+        historicalReader = true;
+        historyPageEnd = start + MAX_ROWS;
+    }
+    const end = Math.min(rows.length, options.end ?? (historicalReader ? Math.min(start + MAX_ROWS, Math.max(start + 1,historyPageEnd)) : rows.length));
     const next = new Map();
     for (const entry of decorated.slice(start, end)) {
         const m = entry.row;
@@ -1343,6 +1482,7 @@ function showRows(rows, generation = displayGeneration(), options = {}) {
         restoreAnchor(anchor);
     }
     scrollAnchor = captureAnchor();
+    updateHistoryNav();
     if (initial) log('SNAPSHOT_OK');
     for (const key of displayCache.keys()) if (!next.has(key)) displayCache.delete(key);
     if (progressive && start > defaultStart) {
@@ -1385,18 +1525,27 @@ async function tick() {
             const data = await request('observe', target, {}, controller.signal);
             if (g !== revision || controller.signal.aborted || mode !== 'phone' || !sameChat(target, current())) return;
             if (!data.epoch) throw Error('VERSION_MISMATCH');
+            bindDraftScope(data.draftScope);
             let reset = false;
             if (((retry && retry.epoch !== data.epoch) || (recoveryRetry && recoveryRetry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
+                if (retry) restoredPending = {id:retry.requestId, epoch:retry.epoch};
                 retry = null; recoveryRetry = null; detailEditJob = ''; log('QUEUE_RESET'); reset = true;
                 showNotice(codeText('QUEUE_RESET'), 'error', true, notice);
             }
             observation = data;
             // A response may be lost after enqueue. Observe the exact original ID;
             // an absent ID is not proof of failure and must never trigger a replay.
-            const receipt = retry && data.jobs?.find(job => job.id === retry.requestId && job.action === 'send');
+            const pendingId = retry?.requestId ?? restoredPending?.id;
+            const pendingEpoch = retry?.epoch ?? restoredPending?.epoch;
+            const receipt = pendingId && pendingEpoch === data.epoch && data.jobs?.find(job => job.id === pendingId && job.action === 'send');
             if (receipt) {
                 retry = null;
-                if (receipt.state !== 'blocked' && receipt.state !== 'unknown') input.value = '';
+                if (receipt.state === 'unknown') restoredPending = {id:pendingId, epoch:pendingEpoch};
+                else {
+                    restoredPending = null;
+                    if (receipt.state !== 'blocked') input.value = '';
+                    rememberDraft(input.value);
+                }
                 announceJob(receipt);
             } else if (!reset) announceJob(data.jobs?.at(-1));
             if (detailEditJob) settleDetailEdit(data.jobs?.find(job => job.id === detailEditJob));

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -7,7 +7,7 @@ export const info = {
     description: '酒馆遥控任务队列，不写聊天文件、不代发模型请求。',
 };
 
-const VERSION = '0.1.12';
+const VERSION = '0.1.13';
 const WORKER_BLOCKERS = new Set(['GENERATING','ATTACHMENT','MODEL_OFFLINE','EDITING','DRAFT','INPUT_MISSING']);
 const ID = /^[a-f0-9]{32}$/;
 const KEEP_MS = 30 * 60_000;
@@ -85,7 +85,9 @@ export function makeRouter(router, now = Date.now) {
         const online = !!(live(u,t) && u.worker.key === key);
         const running = online && active(u);
         const workerBlocker = online ? (running ? 'BUSY' : u.worker.blocker) : '';
-        return res.json({ epoch, serverVersion:VERSION, recoveryProtocol: RECOVERY_PROTOCOL, online,
+        // Browser session draft namespace; no draft contents are sent to the server.
+        const draftScope = createHash('sha256').update(JSON.stringify(['st-remote-draft-v1', user.profile.handle, key])).digest('hex');
+        return res.json({ epoch, serverVersion:VERSION, recoveryProtocol: RECOVERY_PROTOCOL, online, draftScope,
             ready: online && u.worker.ready && !running, workerBlocker, jobs, chatVersion: chatVersion(body.target, user) });
     }));
     router.post('/recovery-status', route(({ u, body, key, res }) => {
