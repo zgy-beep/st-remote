@@ -7,6 +7,8 @@ export const info = {
     description: '酒馆遥控任务队列，不写聊天文件、不代发模型请求。',
 };
 
+const VERSION = '0.1.10';
+const WORKER_BLOCKERS = new Set(['GENERATING','ATTACHMENT','MODEL_OFFLINE','EDITING','DRAFT','INPUT_MISSING']);
 const ID = /^[a-f0-9]{32}$/;
 const KEEP_MS = 30 * 60_000;
 const HEARTBEAT_MS = 12_000;
@@ -81,7 +83,10 @@ export function makeRouter(router, now = Date.now) {
     router.post('/observe', route(({ u, body, key, t, res, user }) => {
         const jobs = [...u.jobs.values()].filter(j => j.key === key).slice(-12).map(safe);
         const online = !!(live(u,t) && u.worker.key === key);
-        return res.json({ epoch, recoveryProtocol: RECOVERY_PROTOCOL, online, ready: online && u.worker.ready && !active(u), jobs, chatVersion: chatVersion(body.target, user) });
+        const running = online && active(u);
+        const workerBlocker = online ? (running ? 'BUSY' : u.worker.blocker) : '';
+        return res.json({ epoch, serverVersion:VERSION, recoveryProtocol: RECOVERY_PROTOCOL, online,
+            ready: online && u.worker.ready && !running, workerBlocker, jobs, chatVersion: chatVersion(body.target, user) });
     }));
     router.post('/recovery-status', route(({ u, body, key, res }) => {
         if (body.epoch !== epoch) return res.status(409).json({ error: 'QUEUE_RESET' });
@@ -123,7 +128,9 @@ export function makeRouter(router, now = Date.now) {
             return res.json({ ok: true });
         }
         if (live(u, t) && u.worker.tab !== body.tab) return res.status(409).json({ error: 'ANOTHER_WORKER' });
-        u.worker = { key, tab: body.tab, time: t, ready: body.take === true };
+        const ready = body.take === true;
+        const blocker = !ready && WORKER_BLOCKERS.has(body.blocker) ? body.blocker : '';
+        u.worker = { key, tab: body.tab, time: t, ready, blocker };
         const job = active(u);
         if (!body.take || job?.key !== key || job?.state !== 'queued') return res.json({ job: null });
         if (job.action !== 'send' && body.recoveryProtocol !== RECOVERY_PROTOCOL) {

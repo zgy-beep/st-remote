@@ -124,7 +124,7 @@ try {
     await page.addScriptTag({ type: 'module', url: `${url}/scripts/extensions/third-party/st-remote-poc/index.js` });
     await page.waitForSelector('#st-remote-poc-open', { state: 'attached' });
     await page.evaluate(() => document.querySelector('#st-remote-poc-open').click());
-    await page.getByRole('button', { name: '此页遥控（手机）', exact: true }).click();
+    await page.getByRole('button', { name: '手机遥控', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('.nvui-remote-message').length === 3, null, { timeout: 15000 });
     await page.waitForFunction(() => Array.from(document.querySelectorAll('.nvui-remote-message')).every((row) => {
         const image = row.querySelector('.nvui-remote-image');

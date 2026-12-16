@@ -29,7 +29,7 @@ try:
                             row['mes'] = row['mes'].split('<bbi_image>')[0]
                 route.fulfill(response=response, json=rows)
             phone.route('**/api/chats/get', hold_first_image_until_second_reply)
-        for page,mode,role in [(pc,'pc','此页接单（电脑）'),(phone,'phone','此页遥控（手机）')]:
+        for page,mode,role in [(pc,'pc','电脑接单'),(phone,'phone','手机遥控')]:
             page.on('pageerror',lambda e:errors.append(str(e)))
             page.goto(base+'/?mode='+mode)
             page.get_by_role('button',name='st-remote · 跨设备遥控',exact=True).click()

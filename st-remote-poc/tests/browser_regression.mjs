@@ -35,7 +35,20 @@ async function startHost(script, port, extraEnv = {}) {
 async function openPanel(page, base, mode) {
     await page.goto(`${base}/?mode=${mode}`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'st-remote · 跨设备遥控', exact: true }).click();
-    await page.getByRole('button', { name: mode === 'pc' ? '此页接单（电脑）' : '此页遥控（手机）', exact: true }).click();
+    const pcMode = page.getByRole('button', { name: '电脑接单', exact: true });
+    const phoneMode = page.getByRole('button', { name: '手机遥控', exact: true });
+    assert.equal(await pcMode.getAttribute('aria-pressed'), 'false');
+    assert.equal(await phoneMode.getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.getByText('本页模式：未启用').isVisible(), true);
+    assert.equal(await page.locator('.nvui-remote-exit').isHidden(), true);
+    assert.equal(await pcMode.evaluate(el => getComputedStyle(el).backgroundColor),
+        await phoneMode.evaluate(el => getComputedStyle(el).backgroundColor));
+    const [chosen, other] = mode === 'pc' ? [pcMode, phoneMode] : [phoneMode, pcMode];
+    await chosen.click();
+    assert.equal(await chosen.getAttribute('aria-pressed'), 'true');
+    assert.equal(await other.getAttribute('aria-pressed'), 'false');
+    assert.notEqual(await chosen.evaluate(el => getComputedStyle(el).boxShadow),
+        await other.evaluate(el => getComputedStyle(el).boxShadow));
 }
 
 function watchErrors(page, errors) {
@@ -58,7 +71,32 @@ try {
         watchErrors(pc, errors);
         await openPanel(pc, base, 'pc');
         await openPanel(phone, base, 'phone');
+        const nativeDraft = pc.locator('#send_textarea');
+        const phoneSend = phone.locator('.nvui-remote-compose button');
+        for (const [scenario, assertText] of [
+            ['draft','电脑输入框有草稿'],
+            ['model','电脑的模型未连接'],
+            ['edit','电脑正在编辑楼层'],
+        ]) {
+            await pc.evaluate(kind => {
+                window.__originalTestContext ??= window.SillyTavern.getContext;
+                window.SillyTavern.getContext = () => ({...window.__originalTestContext(),
+                    onlineStatus:kind === 'model' ? 'no_connection' : 'okay'});
+                document.querySelector('#send_textarea').value = kind === 'draft' ? '不应传到手机的草稿' : '';
+                document.querySelector('#chat .mes')?.classList.toggle('editing', kind === 'edit');
+            }, scenario);
+            await pc.locator('.nvui-remote-state').getByText(assertText,{exact:false}).waitFor();
+            await phone.locator('.nvui-remote-state').getByText(assertText,{exact:false}).waitFor();
+            assert.equal(await phoneSend.isDisabled(),true);
+            assert.equal((await phone.locator('.nvui-remote-state').innerText()).includes('不应传到手机的草稿'),false);
+        }
+        await pc.evaluate(() => {
+            window.SillyTavern.getContext = window.__originalTestContext;
+            document.querySelector('#chat .mes')?.classList.remove('editing');
+        });
+        assert.equal(await nativeDraft.inputValue(),'');
         await phone.waitForFunction(() => !document.querySelector('.nvui-remote-compose button')?.disabled, null, { timeout: 15000 });
+        if (process.env.ST_REMOTE_UI_SCREENSHOT) await pc.locator('dialog[open]').screenshot({path:process.env.ST_REMOTE_UI_SCREENSHOT});
         await phone.evaluate(() => { window.__sameDocument = crypto.randomUUID(); });
         const documentId = await phone.evaluate(() => window.__sameDocument);
         const input = phone.getByRole('textbox', { name: '发给电脑酒馆' });
@@ -237,6 +275,7 @@ try {
         }
 
         await phone.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).click();
+        assert.match(await phone.locator('.nvui-remote-version').innerText(), /前端 v0\.1\.10.*服务端 v0\.1\.10/);
         const diagnostics = await phone.locator('.nvui-remote-logs').innerText();
         for (const forbidden of ['连续测试', '离线期间消息', '草稿保留', 'sample.png']) assert.ok(!diagnostics.includes(forbidden));
         assert.deepEqual(errors, []);
@@ -405,11 +444,14 @@ try {
         assert.equal(await phone.evaluate(() => window.__samePage), docId);
         assert.equal((await (await fetch(base + '/test/count')).json()).sends, 1);
         assert.equal(ids.length, 1);
+        await phone.getByRole('button', {name:'退出当前模式'}).click();
+        assert.equal(await phone.getByText('本页模式：未启用').isVisible(),true);
+        assert.equal(await phone.getByRole('button',{name:'手机遥控',exact:true}).getAttribute('aria-pressed'),'false');
         assert.deepEqual(errors, []);
         await phoneCtx.close();
         await pcCtx.close();
     }
-    console.log(JSON.stringify({ ok: true, covered: ['3-round-send-once', 'foreground-freshness-and-lost-send-receipt', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
+    console.log(JSON.stringify({ ok: true, covered: ['mode-selection-and-blocker-reasons', '3-round-send-once', 'foreground-freshness-and-lost-send-receipt', 'draft', 'chat-switch', 'offline-catchup-no-replay', 'floor-detail-edit-delete', 'stale-floor-delete-and-edit', 'recovery-before-and-after-accept', 'remote-roll-delete', 'lazy-history-images', 'late-old-image-floor-only', 'scroll-anchor', 'follow-bottom'] }, null, 2));
 } finally {
     await browser.close();
     for (const child of hosts) child.kill();

@@ -39,3 +39,16 @@ dialog.nvui-remote-detail::backdrop {background:rgba(0,0,0,.45);}
 .nvui-remote-notice[data-kind="success"] {border-color:#2e9d68;background:rgba(46,157,104,.14);}
 .nvui-remote-notice[data-kind="error"] {border-color:#d05f58;background:rgba(208,95,88,.16);}
 .nvui-remote-detail-notice {flex:0 0 auto;}
+
+.nvui-remote-mode-label {margin:0 0 var(--nvui-space-2);font-weight:600;color:var(--nvui-text);}
+.nvui-remote-modes > .nvui-btn {min-block-size:44px;}
+.nvui-remote-modes > [aria-pressed="true"] {
+    background:var(--nvui-accent-bg);
+    border-color:var(--nvui-accent);
+    color:var(--nvui-text);
+    box-shadow:inset 0 -2px var(--nvui-accent);
+}
+.nvui-remote-modes > [aria-pressed="false"] {font-weight:inherit;}
+.nvui-remote-modes > .nvui-remote-exit {margin-inline-start:auto;}
+.nvui-remote-modes > .nvui-remote-exit[hidden] {display:none;}
+.nvui-remote-version {margin-block:0 var(--nvui-space-2);overflow-wrap:anywhere;}

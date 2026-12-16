@@ -165,7 +165,7 @@ try {
     await page.goto(`${base}/?mode=phone`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'st-remote · 跨设备遥控', exact: true }).click();
     let phase = await begin();
-    await page.getByRole('button', { name: '此页遥控（手机）', exact: true }).click();
+    await page.getByRole('button', { name: /^(?:手机遥控|此页遥控（手机）)$/ }).click();
     await page.waitForFunction(() => document.querySelectorAll('.nvui-remote-message').length >= 30, null, { timeout: 20000 });
     await page.waitForFunction(() => window.__bench.frames.length > 10);
     let quietSince = null;

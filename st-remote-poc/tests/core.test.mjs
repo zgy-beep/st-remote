@@ -94,6 +94,27 @@ test('new queue epoch rejects retry; heartbeat may report online without accepti
 });
 
 
+test('observe shares only safe same-chat readiness reasons and the server version', () => {
+    const {call,tab,requestId}=fixture();
+    for (const blocker of ['DRAFT','MODEL_OFFLINE','ATTACHMENT','GENERATING','EDITING','INPUT_MISSING']) {
+        call('worker',{tab,take:false,blocker});
+        const d=call('observe').data;
+        assert.equal(d.workerBlocker,blocker);
+        assert.equal(d.online,true);
+        assert.equal(d.ready,false);
+    }
+    assert.match(call('observe').data.serverVersion,/^\d+\.\d+\.\d+$/);
+    assert.equal(call('observe',{},'other').data.workerBlocker,'');
+    assert.equal(call('observe',{target:{avatar:'角色.png',chat:'other'}}).data.workerBlocker,'');
+    call('worker',{tab,take:false,blocker:'untrusted draft text'});
+    assert.equal(call('observe').data.workerBlocker,'');
+    call('worker',{tab,take:true,blocker:'DRAFT'});
+    assert.equal(call('observe').data.workerBlocker,'');
+    call('enqueue',{requestId,text:'synthetic'});
+    assert.equal(call('observe').data.workerBlocker,'BUSY');
+    assert.equal(call('observe').data.ready,false);
+});
+
 test('repository root manifest exposes installable extension entry points', () => {
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
     const rootManifest = JSON.parse(readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8'));
@@ -101,8 +122,11 @@ test('repository root manifest exposes installable extension entry points', () =
     const nestedManifest = JSON.parse(readFileSync(path.join(extensionDir, 'manifest.json'), 'utf8'));
     assert.equal(rootManifest.version, nestedManifest.version);
     const runtime = readFileSync(path.join(extensionDir, 'index.js'), 'utf8');
-    assert.ok(runtime.includes(`version: '${rootManifest.version}'`));
-    assert.ok(runtime.includes(`version:'${rootManifest.version}'`));
+    assert.ok(runtime.includes(`const VERSION = '${rootManifest.version}'`));
+    assert.ok(runtime.includes('version: VERSION'));
+    assert.ok(runtime.includes('version:VERSION, serverVersion:'));
+    const server = readFileSync(path.join(repoRoot, 'st-remote-poc', 'server', 'st-remote-poc.mjs'), 'utf8');
+    assert.ok(server.includes(`const VERSION = '${rootManifest.version}'`));
     assert.equal(rootManifest.display_name, nestedManifest.display_name);
     assert.match(rootManifest.js, /^st-remote-poc\/extension\//);
     assert.match(rootManifest.css, /^st-remote-poc\/extension\//);

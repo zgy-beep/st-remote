@@ -12,7 +12,18 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const VERSION = '0.1.10';
 const RECOVERY_PROTOCOL = 2;
+const DESK_HINTS = Object.freeze({
+    GENERATING: '电脑正在生成回复，完成后会自动恢复接单。',
+    ATTACHMENT: '电脑输入框有待发送的附件，请先在电脑处理或移除。',
+    MODEL_OFFLINE: '电脑的模型未连接，请先在电脑连接模型。',
+    EDITING: '电脑正在编辑楼层，请先保存或取消编辑。',
+    DRAFT: '电脑输入框有草稿，请先在电脑发送或清空。',
+    INPUT_MISSING: '电脑聊天输入框还没就绪，请确认打开的是已保存的单人聊天。',
+    BUSY: '电脑正在处理遥控任务，完成后会自动恢复接单。',
+});
+const deskHint = code => Object.hasOwn(DESK_HINTS, code) ? DESK_HINTS[code] : '';
 const SEND_RETRY_MS = 120_000;
 const MAX_ROWS = 30;
 const BOTTOM_GAP = 80;
@@ -133,7 +144,7 @@ const request = (route, target, extra = {}, signal) => post('/api/plugins/st-rem
 const readChat = async (target, signal) => parseSnapshot(await post('/api/chats/get', { avatar_url: target.avatar, file_name: target.chat }, signal));
 
 const panel = Kit.createPanel({
-    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: '0.1.9',
+    id: 'st-remote-poc', title: 'st-remote · 跨设备遥控', version: VERSION,
     tabs: [{ key: 'chat', label: '遥控', icon: 'fa-solid fa-comments' },
            { key: 'logs', label: '诊断', icon: 'fa-solid fa-list' }],
     onClose: onPanelClose,
@@ -151,9 +162,15 @@ const notice = node('div', 'nvui-remote-notice');
 notice.hidden = true;
 notice.setAttribute('role', 'alert');
 notice.setAttribute('aria-live', 'polite');
-const roleBar = node('div', 'nvui-remote-actions');
-roleBar.append(btn('此页接单（电脑）', () => setRole('worker')),
-    btn('此页遥控（手机）', () => setRole('phone'), true), btn('停止', () => setRole('off')));
+const modeLabel = node('p', 'nvui-remote-mode-label', '本页模式：未启用');
+const roleBar = node('div', 'nvui-remote-actions nvui-remote-modes');
+roleBar.setAttribute('role', 'group');
+roleBar.setAttribute('aria-label', '选择本页模式');
+const computerMode = btn('电脑接单', () => setRole('worker'));
+const phoneMode = btn('手机遥控', () => setRole('phone'));
+const stopMode = btn('退出当前模式', () => setRole('off'));
+stopMode.classList.add('is-ghost', 'nvui-remote-exit');
+roleBar.append(computerMode, phoneMode, stopMode);
 const stream = node('div', 'nvui-remote-stream');
 stream.setAttribute('aria-label', '当前聊天的只读预览');
 stream.setAttribute('data-st-remote-stream', '');
@@ -203,13 +220,21 @@ const detailQuery = btn('查询／重试原楼层操作', async () => {
 detailActions.append(detailEditButton, detailSaveButton, detailCancelEditButton, detailDeleteButton, detailRollButton, detailQuery);
 detail.append(detailHeader, detailNotice, detailView, detailActions, detailEditor);
 document.body.append(detail);
+panel.addNode('chat', modeLabel);
+panel.addNode('chat', roleBar);
 panel.addNode('chat', connected);
 panel.addNode('chat', notice);
-panel.addNode('chat', roleBar);
 panel.addNode('chat', stream);
 panel.addNode('chat', recoveryBar);
 panel.addNode('chat', composer);
 stream.closest('.nvui-tabpane')?.classList.add('nvui-remote-chatpane');
+const versionInfo = node('p', 'nvui-remote-version');
+const changesLink = node('a', '', '查看版本更新记录');
+changesLink.href = 'https://github.com/zgy-team/st-remote/blob/main/st-remote-poc/CHANGELOG.md';
+changesLink.target = '_blank';
+changesLink.rel = 'noopener noreferrer';
+panel.addNode('logs', versionInfo);
+panel.addNode('logs', changesLink);
 const list = node('pre', 'nvui-remote-logs');
 const logBar = node('div', 'nvui-remote-actions');
 const filter = node('select', 'nvui-input');
@@ -250,7 +275,7 @@ function renderLog() {
     logDirty = false;
 }
 function exportLog() {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:'0.1.9', mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version:VERSION, serverVersion:observedServerVersion(), mode, events:diagnostic() }, null, 2)], { type:'application/json' }));
     const a = node('a');
     a.href = url;
     a.download = 'st-remote-log.json';
@@ -507,19 +532,39 @@ function phoneStatus(last, active) {
     if (sending) return '正在确认请求…';
     if (retry || recoveryRetry) return '上一次请求尚未确认，请查询原请求';
     if (active) return jobLabel(last);
-    const ready = observation?.ready ? '电脑可接单' : observation?.online ? '电脑在线，暂不能接单' : '等待电脑开启接单';
+    const ready = observation?.ready ? '电脑可接单，可以发送消息。' : observation?.online ?
+        (deskHint(observation.workerBlocker) || '电脑在线但没有报告具体原因，请看电脑端面板，并确认两端与服务端版本一致。') :
+        '等待电脑接单：请在电脑打开同一个聊天，选择「电脑接单」。';
     return last ? `${ready} · ${jobLabel(last)}` : ready;
+}
+function observedServerVersion() {
+    const version = observation?.serverVersion;
+    return typeof version === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version) ? version : null;
 }
 function update() {
     const same = sameChat(pinned, current());
+    setText(modeLabel, '本页模式：' + ({off:'未启用', worker:'电脑接单', phone:'手机遥控'}[mode]));
+    for (const [button, role] of [[computerMode, 'worker'], [phoneMode, 'phone']]) {
+        const selected = mode === role;
+        const pressed = String(selected);
+        if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+        const locked = !!(busy || sending || retry || recoveryRetry);
+        button.disabled = !selected && locked;
+    }
+    stopMode.hidden = mode === 'off';
+    stopMode.disabled = !!(busy || sending || retry || recoveryRetry);
+    const reported = observedServerVersion();
+    setText(versionInfo, `前端 v${VERSION}（预览版） · 服务端 ${reported ? 'v' + reported : (observation ? '未报告版本' : '尚未连接')}` +
+        (reported && reported !== VERSION ? ' · 版本不同，请同步更新。' : ''));
     composer.hidden = mode !== 'phone';
     stream.hidden = mode !== 'phone' || !same;
     const last = observation?.jobs?.at(-1);
     const active = ['queued','claimed','replied'].includes(last?.state);
     const basis = !same ? '等待打开原测试聊天' : mode === 'phone' ? phoneStatus(last, active) :
-        (busy ? '电脑正在执行' : (deskReady(pinned) ? '电脑可接单' : '电脑在线，当前不能接单'));
-    setText(connected, mode === 'off' ? '未启用。请先打开已保存的单人测试聊天。' :
-        basis + (mode === 'worker' && last ? ' · ' + jobLabel(last) : '') +
+        (busy ? deskHint('BUSY') : deskHint(deskBlocker(pinned)) ||
+            (observation?.ready && !latestError ? '电脑可接单，可以用手机发送消息。' : '正在确认电脑接单状态…'));
+    setText(connected, mode === 'off' ? '在电脑选「电脑接单」；在手机打开同一个聊天，选「手机遥控」。' :
+        basis +
         (latestError && latestError !== 'OFFLINE' ? ' · ' + (CODES[latestError] ?? latestError) : ''));
     const fresh = phoneSync === 'current' && !document.hidden && navigator.onLine !== false;
     const disabled = !fresh || sending || !!recoveryRetry || !same || !hasRendered || (retry === null && (!observation?.ready || active));
@@ -558,7 +603,7 @@ function onPanelClose() {
     if (logFrame) { cancelAnimationFrame(logFrame); logFrame = 0; }
 }
 function setRole(next) {
-    if (busy || sending || retry || recoveryRetry) return;
+    if (next === mode || busy || sending || retry || recoveryRetry) return;
     const target = current();
     if (next !== 'off' && !target) { log('WAIT_CONTEXT'); connected.textContent = '请先打开一个已保存的单人测试聊天。'; return; }
     if (mode === 'worker' && pinned) void request('worker', pinned, { tab, off:true }).catch(() => {});
@@ -614,12 +659,17 @@ async function submitMessage() {
         notify(latestError, '请求未确认；如结果未知，请先到电脑检查', 'error');
     } finally { sending = false; update(); requestTick(); }
 }
-function deskReady(target) {
-    return mode === 'worker' && sameChat(target, current()) && !isGenerating() && !hasPendingFileAttachment() &&
-        ctx().onlineStatus !== 'no_connection' &&
-        !document.querySelector('.mes.editing, #curEditTextarea') &&
-        document.querySelector('#send_textarea')?.value === '';
+function deskBlocker(target) {
+    if (mode !== 'worker' || !sameChat(target, current())) return 'INPUT_MISSING';
+    if (isGenerating()) return 'GENERATING';
+    if (hasPendingFileAttachment()) return 'ATTACHMENT';
+    if (ctx().onlineStatus === 'no_connection') return 'MODEL_OFFLINE';
+    if (document.querySelector('.mes.editing, #curEditTextarea')) return 'EDITING';
+    const field = document.querySelector('#send_textarea');
+    if (!field) return 'INPUT_MISSING';
+    return field.value === '' ? '' : 'DRAFT';
 }
+function deskReady(target) { return deskBlocker(target) === ''; }
 function equalRows(a,b) {
     return a.length === b.length && a.every((x,i) => b[i]?.mes === x.mes &&
         b[i]?.is_user === x.is_user && (b[i]?.swipe_id ?? 0) === (x.swipe_id ?? 0) &&
@@ -639,6 +689,7 @@ async function runJob(target, job) {
         }
     };
     busy = true;
+    update();
     let beat = false;
     const lease = setInterval(async () => {
         if (beat || !sameChat(target,current())) return;
@@ -1116,7 +1167,8 @@ async function tick() {
     tickController = controller;
     try {
         if (mode === 'worker') {
-            const { job } = await request('worker', target, { tab, take:deskReady(target), recoveryProtocol: RECOVERY_PROTOCOL });
+            const blocker = deskBlocker(target);
+            const { job } = await request('worker', target, { tab, take:!blocker, blocker, recoveryProtocol: RECOVERY_PROTOCOL });
             if (job) await runJob(target, job);
             if (g === revision) observation = await request('observe', target);
         } else {
